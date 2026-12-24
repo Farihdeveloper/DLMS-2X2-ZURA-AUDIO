@@ -1,8 +1,8 @@
 <!DOCTYPE html>
 <html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>DLMS Mini DSP 2x2 ZURA AUDIO — Build 1.6 • Precision DSP</title>
+<title>DLMS Mini DSP 2x2 ZURA AUDIO — Build 1.8 • Phase & FIR</title>
 <meta name="theme-color" content="#090c10">
-<meta name="claude:search" content="Simulator DLMS 2x2 di browser. Fader dan LED meter input serta output sampai +12 dB, PEQ 15 band yang bisa digeser di spektrum, EQ 31 band, compressor, routing input, crossover, delay, limiter, dan preset.">
+<meta name="claude:search" content="Simulator DLMS 2x2 di browser. Fader dan LED meter input serta output sampai +12 dB, PEQ 15 band yang bisa digeser di spektrum, EQ 31 band, compressor, routing input, crossover, delay, limiter, FIR EQ, phase analyzer, dan preset.">
 <style>
 :root{color-scheme:dark;--bg:#090c10;--pan:#11161f;--pan2:#161d29;--line:#242f40;--fg:#e8edf5;--mut:#7c8ba1;--acc:#1e90ff;--red:#ef4444}
 *{box-sizing:border-box}
@@ -39,7 +39,7 @@ h3{margin:0 0 6px;font-size:11px;text-transform:uppercase;color:#38bdf8}
 </style><style>.nm{width:100%;min-width:0;text-align:center;font-weight:700;background:transparent;border:1px dashed transparent;border-radius:4px;color:inherit;padding:2px 0}.nm:hover,.nm:focus{border-color:#3b4d6b}</style><link rel="manifest" href="./manifest.webmanifest"></head><body>
 <div class="wrap">
 <header class="row">
- <strong style="color:#38bdf8;font-size:14px">DLMS MINI DSP 2x2 ZURA AUDIO <small style="color:#94a3b8">V1.6 • PRECISION DSP</small></strong>
+ <strong style="color:#38bdf8;font-size:14px">DLMS MINI DSP 2x2 ZURA AUDIO <small style="color:#94a3b8">V1.8 • PHASE & FIR</small></strong>
  <div class="row" id="pre"></div>
  <span id="pm" class="mut"></span>
 </header>
@@ -82,7 +82,7 @@ h3{margin:0 0 6px;font-size:11px;text-transform:uppercase;color:#38bdf8}
  </div>
  <div class="mut">Sample rate/buffer diterapkan setelah RESET ENGINE. FFT hanya memengaruhi analisis, bukan suara. 96 kHz memerlukan CPU lebih besar; ESP32 tetap 48 kHz.</div>
  <div id="latencyDetail" class="mut" style="margin-top:5px">Blok DSP: belum aktif • Latensi perangkat: belum diketahui</div>
- <div id="clipDetail" class="mut">Output hard clip: 0 sampel</div>
+ <div id="clipDetail" class="mut">Output hard clip: 0 sampel</div><div id="dynDetail" class="mut">Dynamics delay: 0 ms</div><div id="firDetail" class="mut">FIR alignment: 0 ms</div>
  <pre id="diagReport" hidden aria-live="polite"></pre>
 </details>
 <div class="card" id="vcard" hidden>
@@ -172,15 +172,165 @@ h3{margin:0 0 6px;font-size:11px;text-transform:uppercase;color:#38bdf8}
    <div class="bands" id="bands"></div>
    <div class="row" id="bandctl"></div>
   </div>
-  <div class="row"><button id="t0" class="on">TABEL PEQ 15 BAND</button><button id="t1">CROSSOVER</button><button id="t2">DELAY &amp; LIMITER</button><button id="t3">EQ 31 BAND</button><button id="t4">COMPRESSOR</button><button id="t5">PRESET</button></div>
+  <div class="row"><button id="t0" class="on">TABEL PEQ 15 BAND</button><button id="t1">CROSSOVER</button><button id="t2">DELAY &amp; LIMITER</button><button id="t3">EQ 31 BAND</button><button id="t4">COMPRESSOR</button><button id="t5">PRESET</button><button id="t6">PHASE &amp; FIR</button></div>
   <div class="card" id="ed" style="overflow-x:auto"></div>
  </div>
 </div>
 </div>
 <script id="dsp-src">
-// Browser DSP engine; 118-parameter contract is unchanged.
+// Browser DSP engine; 118 base parameters retained; optional advanced dynamics packet.
 // Normalized audio: 1.0 = digital full scale (+12 dB on original ZURA meter).
 const IDENTITY=[1,0,0,0,0];
+const MAX_BIQUADS=55,FIR_RADIUS=256,FIR_RING=513,FIR_TAPS=[65,129,257,513];
+const defaultPhase=()=>({on:false,taps:129,low:0,mid:0,high:0,loHz:250,hiHz:2500,apOn:false,apHz:100,apQ:.71});
+const validPhase=v=>!!v&&typeof v.on==='boolean'&&FIR_TAPS.includes(v.taps)&&['low','mid','high'].every(k=>Number.isFinite(v[k])&&v[k]>=-12&&v[k]<=12)&&Number.isFinite(v.loHz)&&v.loHz>=80&&v.loHz<=1200&&Number.isFinite(v.hiHz)&&v.hiHz>=1800&&v.hiHz<=12000&&typeof v.apOn==='boolean'&&Number.isFinite(v.apHz)&&v.apHz>=20&&v.apHz<=20000&&Number.isFinite(v.apQ)&&v.apQ>=.3&&v.apQ<=10;
+// Type-I symmetric FIR: complementary normalized Blackman-windowed lowpasses.
+// Stored half is ordered centre then symmetric pairs (no phase approximation).
+function firLowpass(r,hz,fs){
+ const a=new Float64Array(r+1),f=Math.min(.49,hz/fs),w=2*Math.PI*f;let sum=0;
+ for(let k=0;k<=r;k++){const win=.42+.5*Math.cos(Math.PI*k/r)+.08*Math.cos(2*Math.PI*k/r);a[k]=(k?Math.sin(w*k)/(Math.PI*k):2*f)*win;sum+=a[k]*(k?2:1);}
+ for(let k=0;k<=r;k++)a[k]/=sum;
+ return a;
+}
+function buildFir(v,fs){
+ if(!v.on)return [1];
+ const r=(v.taps-1)/2,lo=firLowpass(r,v.loHz,fs),hi=firLowpass(r,v.hiHz,fs);
+ const gl=10**(v.low/20),gm=10**(v.mid/20),gh=10**(v.high/20);
+ return Array.from(lo,(a,k)=>(k?0:gh)+(gm-gh)*hi[k]+(gl-gm)*a);
+}
+const validFir=h=>h===undefined||Array.isArray(h)&&[1,33,65,129,257].includes(h.length)&&h.every(Number.isFinite)&&h.reduce((a,v,i)=>a+Math.abs(v)*(i?2:1),0)<=32;
+const kernelOf=d=>d.fir||[1];
+const firPairDelays=p=>[Math.max(kernelOf(p.ch[0]).length,kernelOf(p.ch[1]).length)-1,Math.max(kernelOf(p.ch[2]).length,kernelOf(p.ch[3]).length)-1];
+class FirLine{
+ constructor(fs){
+  this.line=new Float64Array(FIR_RING);this.from=new Float64Array(FIR_RADIUS+1);this.to=new Float64Array(FIR_RADIUS+1);this.next=new Float64Array(FIR_RADIUS+1);
+  this.from[0]=this.to[0]=this.next[0]=1;this.w=0;this.delay=0;this.radius=0;this.targetRadius=0;this.left=0;this.n=Math.max(1,Math.round(fs*.012));this.fadeN=Math.max(1,Math.round(fs*.005));this.down=0;this.up=0;this.downStart=1;this.initial=false;this.pending=false;this.requested=null;
+ }
+ effectiveRadius(h){let r=h.length-1;while(r>0&&Math.abs(h[r])<1e-15)r--;return r;}
+ same(h,d){return this.requested&&this.requested.delay===d&&this.requested.h.length===h.length&&h.every((v,i)=>v===this.requested.h[i]);}
+ put(dst,h){dst.fill(0);dst.set(h);}
+ install(h,d){this.put(this.from,h);this.put(this.to,h);this.delay=d;this.radius=this.targetRadius=this.effectiveRadius(h);this.left=0;}
+ request(h,d){
+  if(this.same(h,d))return;
+  this.requested={h:h.slice(),delay:d};
+  if(!this.initial){this.initial=true;this.install(h,d);return;}
+  if(d!==this.delay||this.pending){this.pending=true;this.nextDelay=d;this.nextRadius=this.effectiveRadius(h);this.put(this.next,h);if(!this.down){this.downStart=this.up?1-this.up/this.fadeN:1;this.up=0;this.down=this.fadeN;}return;}
+  // Same pair delay: interpolate coefficients, retaining linear phase.
+  if(this.left){const a=1-this.left/this.n;for(let k=0;k<=this.radius;k++)this.from[k]+=(this.to[k]-this.from[k])*a;}else this.from.set(this.to);
+  this.put(this.to,h);this.targetRadius=this.effectiveRadius(h);this.radius=Math.max(this.radius,this.targetRadius);this.left=this.n;
+ }
+ clear(){
+  this.line.fill(0);this.w=0;this.down=this.up=0;this.pending=false;
+  if(this.requested)this.install(this.requested.h,this.requested.delay);
+ }
+ tick(x){
+  const w=this.w,len=FIR_RING;this.line[w]=x;
+  let pos=w-this.delay;if(pos<0)pos+=len;
+  let y=0;
+  if(this.left){
+   const a=1-this.left/this.n;let j=pos,k=pos;
+   y=(this.from[0]+(this.to[0]-this.from[0])*a)*this.line[pos];
+   for(let i=1;i<=this.radius;i++){if(--j<0)j=len-1;if(++k===len)k=0;y+=(this.from[i]+(this.to[i]-this.from[i])*a)*(this.line[j]+this.line[k]);}
+   if(!--this.left){this.from.set(this.to);this.radius=this.targetRadius;}
+  }else{
+   let j=pos,k=pos;y=this.to[0]*this.line[pos];
+   for(let i=1;i<=this.radius;i++){if(--j<0)j=len-1;if(++k===len)k=0;y+=this.to[i]*(this.line[j]+this.line[k]);}
+  }
+  if(this.down){y*=this.downStart*this.down/this.fadeN;if(!--this.down){this.pending=false;this.delay=this.nextDelay;this.from.set(this.next);this.to.set(this.next);this.radius=this.targetRadius=this.nextRadius;this.left=0;this.up=this.fadeN;}}
+  else if(this.up){y*=1-this.up/this.fadeN;this.up--;}
+  this.w=(w+1)%len;return y;
+ }
+}
+function allpass(f,q,fs){const w=2*Math.PI*Math.max(1,Math.min(.49*fs,f))/fs,a=Math.sin(w)/(2*q),d=1+a,b=-2*Math.cos(w)/d,c=(1-a)/d;return [c,b,1,b,c];}
+
+// Advanced mode values: 0 classic peak, 1 look-ahead peak, 2 4x intersample estimate, 3 RMS + peak.
+const defaultDynamics=()=>({mode:0,look:3,rms:-18,detector:0});
+const validDynamics=d=>!!d&&Number.isInteger(d.mode)&&d.mode>=0&&d.mode<=3&&Number.isFinite(d.look)&&d.look>=1&&d.look<=10&&Number.isFinite(d.rms)&&d.rms>=-48&&d.rms<=0&&Number.isInteger(d.detector)&&d.detector>=0&&d.detector<=1;
+// Minimax fractional-delay FIR design over 0..0.46 Fs; estimated, not standardized TP.
+const TP_LAG=12,TP_MARGIN=Math.pow(10,-1/20),TP_CO=[[-0.006598211984275093,0.01120285080338448,-0.009043243680338887,0.014105609874291124,-0.01714467138556542,0.023562870436455892,-0.029572961932939082,0.04015590215573589,-0.05332423264400312,0.07767813238754276,-0.1251905347362636,0.2993136917025312,0.9002819239744535,-0.17738303083993615,0.09658036401047417,-0.06324048760128137,0.04635289466748184,-0.03387565398536077,0.0267182082921839,-0.019599179550211426,0.015885930444165926,-0.011270854457398479,0.007963369096697329,-0.013558685047824322],[-0.015668687856964677,0.012585527611824235,-0.01432466886267924,0.021507644877387894,-0.025729646497140348,0.035819632841034704,-0.044541631568573714,0.06126092285235658,-0.08174666853720974,0.12221252992414856,-0.2076616482180751,0.6362866934338907,0.6362866934338907,-0.2076616482180751,0.12221252992414856,-0.08174666853720974,0.06126092285235658,-0.044541631568573714,0.035819632841034704,-0.025729646497140348,0.021507644877387894,-0.01432466886267924,0.012585527611824235,-0.015668687856964677],[-0.013558685047824322,0.007963369096697329,-0.011270854457398479,0.015885930444165926,-0.019599179550211426,0.0267182082921839,-0.03387565398536077,0.04635289466748184,-0.06324048760128137,0.09658036401047417,-0.17738303083993615,0.9002819239744535,0.2993136917025312,-0.1251905347362636,0.07767813238754276,-0.05332423264400312,0.04015590215573589,-0.029572961932939082,0.023562870436455892,-0.01714467138556542,0.014105609874291124,-0.009043243680338887,0.01120285080338448,-0.006598211984275093]];
+const dynMode=d=>d.thr<1e8?(d.dyn?.mode||0):0;
+const delayFrames=(d,fs)=>dynMode(d)?Math.round(d.dyn.look*fs/1000)+(dynMode(d)===2?TP_LAG:0):0;
+const pairDelays=(p,fs)=>[Math.max(delayFrames(p.ch[0],fs),delayFrames(p.ch[1],fs)),Math.max(delayFrames(p.ch[2],fs),delayFrames(p.ch[3],fs))];
+function ringIndex(w,n,len){const k=w-n;return k<0?k+len:k;}
+function peak4x(line,w){
+ const len=line.length;let peak=Math.abs(line[ringIndex(w,TP_LAG,len)]);
+ let v0=0,v1=0,v2=0,i=w,j=ringIndex(w,23,len);
+ for(let k=0;k<12;k++){const x=line[i],y=line[j],a=TP_CO[0][k],b=TP_CO[0][23-k];
+  v0+=a*x+b*y;v2+=b*x+a*y;v1+=TP_CO[1][k]*(x+y);if(--i<0)i=len-1;if(++j===len)j=0;}
+ peak=Math.max(peak,Math.abs(v0),Math.abs(v1),Math.abs(v2));
+ return peak;
+}
+class Dynamics{
+ constructor(fs){
+  this.fs=fs;this.n=Math.ceil(fs*.010)+TP_LAG+2;this.line=new Float64Array(this.n);this.cap=new Float64Array(this.n);
+  this.qv=new Float64Array(this.n+1);this.qt=new Float64Array(this.n+1);this.post=new Float64Array(24);this.active=null;this.pending=null;this.down=0;
+  this.rmsAlpha=1-Math.exp(-1/(fs*.05));this.rmsCompAlpha=1-Math.exp(-1/(fs*.03));
+  this.fadeN=Math.max(1,Math.round(fs*.005));this.clear(0,false);
+ }
+ clear(delay,fade=true){
+  this.delay=delay;this.line.fill(0);this.cap.fill(0);this.post.fill(0);this.w=0;this.t=0;this.h=this.tail=0;this.pw=0;this.g=1;this.rms=0;this.compRms=0;this.previousTP=0;
+  this.fade=fade?this.fadeN:0;this.warm=fade?delay:0;this.attack=1-Math.exp(-6/Math.max(1,delay-TP_LAG));
+ }
+ // A monotonic minimum-target queue gives bounded O(1) amortized work.
+ push(target){
+  const len=this.qv.length;
+  while(this.h!==this.tail&&this.t-this.qt[this.h]>this.delay)this.h=(this.h+1)%len;
+  while(this.h!==this.tail){const j=(this.tail+len-1)%len;if(this.qv[j]<target)break;this.tail=j;}
+  this.qv[this.tail]=target;this.qt[this.tail]=this.t;this.tail=(this.tail+1)%len;
+  return this.qv[this.h];
+ }
+ request(delay,d,transition){
+  if(!this.active){this.active=d;this.clear(delay,false);return;}
+  if(transition||this.pending){if(!this.pending)this.down=this.fadeN;this.pending={delay,d};this.active={...this.active,thr:Math.min(this.active.thr,d.thr)};}
+  else this.active=d;
+ }
+ resetSignal(){
+  if(this.pending){this.active=this.pending.d;this.clear(this.pending.delay,false);this.pending=null;this.down=0;}
+  else this.clear(this.delay,false);
+ }
+ tick(x,d,m,c){
+  let y=this.step(x,this.active||d,m,c);
+  if(this.down){y*=this.down/this.fadeN;if(!--this.down){const next=this.pending;this.pending=null;this.active=next.d;this.clear(next.delay,true);}}
+  return y;
+ }
+ step(x,d,m,c){
+  const mode=dynMode(d),lim=d.thr,threshold=mode===2?lim*TP_MARGIN:lim,ax=Math.abs(x),w=this.w,n=this.n;
+  // No extra latency for classic/bypass if neither channel needs it.
+  if(!this.delay){
+   const gt=ax>lim?lim/ax:1;this.g=gt<this.g?gt:gt+(this.g-gt)*d.rel;if(lim>=1e8)this.g=1;
+   if(this.g<m.gr[c])m.gr[c]=this.g;
+   let y=x*this.g;if(this.fade>0){y*=1-this.fade/this.fadeN;this.fade--;}return y;
+  }
+  this.line[w]=x;
+  let wanted=1;
+  if(mode===2){
+   const p=peak4x(this.line,w),idx=ringIndex(w,TP_LAG,n);
+   this.cap[idx]=Math.max(p,this.previousTP);this.previousTP=p;
+   const a=Math.max(ax,p);wanted=a>threshold?threshold/a:1;
+  }else if(mode===1||mode===3)wanted=ax>lim?lim/ax:1;
+  if(mode===3){this.rms+=(x*x-this.rms)*this.rmsAlpha;const rms=Math.sqrt(Math.max(0,this.rms));m.rms[c]=Math.max(m.rms[c],rms);const rt=d.dyn.rmsLin??Math.pow(10,d.dyn.rms/20);if(rms>rt)wanted=Math.min(wanted,rt/rms);}
+  const idx=ringIndex(w,this.delay,n);let y=this.line[idx],pk=Math.abs(y);
+  if(mode){
+   wanted=this.push(wanted);
+   this.g=wanted<this.g?this.g+(wanted-this.g)*this.attack:wanted+(this.g-wanted)*d.rel;
+   if(mode===2)pk=Math.max(pk,this.cap[idx]);
+   if(pk>threshold)this.g=Math.min(this.g,threshold/pk);
+  }else{const gt=pk>lim?lim/pk:1;this.g=lim>=1e8?1:gt<this.g?gt:gt+(this.g-gt)*d.rel;}
+  if(this.g<m.gr[c])m.gr[c]=this.g;
+  y*=this.g;
+  // Mute while a changed topology fills, followed by a short fade-in.
+  if(this.warm>0){this.warm--;y=0;}else if(this.fade>0){y*=1-this.fade/this.fadeN;this.fade--;}
+  this.w=(w+1)%n;this.t++;
+  if(mode===2){
+   this.post[this.pw]=c<2?Math.max(-1,Math.min(1,y)):y;
+   const p=peak4x(this.post,this.pw);m.tp[c]=Math.max(m.tp[c],p);
+   if(c<2&&p>lim*1.0001)m.tpOver++;
+   this.pw=(this.pw+1)%this.post.length;
+  }
+  return y;
+ }
+}
+
 const weights=d=>d.mix||[d.src===0?1:d.src===1?0:.5,d.src===1?1:d.src===0?0:.5];
 function validDspPacket(p,fs){
  if(!p||!Array.isArray(p.ch)||p.ch.length!==4)return false;
@@ -188,10 +338,10 @@ function validDspPacket(p,fs){
   if(!d||!Number.isInteger(d.src)||d.src<0||d.src>2||!Number.isFinite(d.dly)||d.dly<0||d.dly>fs*(c<2?.15:.05)+1e-8||
    !Number.isFinite(d.gain)||Math.abs(d.gain)>4||!Number.isFinite(d.thr)||d.thr<=0||!Number.isFinite(d.rel)||d.rel<0||d.rel>1||
    (d.mix!==undefined&&(!Array.isArray(d.mix)||d.mix.length!==2||!d.mix.every(x=>Number.isFinite(x)&&x>=0&&x<=1)))||
-   !Array.isArray(d.f)||d.f.length>54)return false;
+   (d.dyn!==undefined&&!validDynamics(d.dyn))||!validFir(d.fir)||!Array.isArray(d.f)||d.f.length>MAX_BIQUADS)return false;
   const seen=new Set();
   for(const r of d.f){if(!Array.isArray(r)||r.length!==2)return false;const [slot,q]=r;
-   if(!Number.isInteger(slot)||slot<0||slot>=54||seen.has(slot)||!Array.isArray(q)||q.length!==5||!q.every(Number.isFinite)||
+   if(!Number.isInteger(slot)||slot<0||slot>=MAX_BIQUADS||seen.has(slot)||!Array.isArray(q)||q.length!==5||!q.every(Number.isFinite)||
     !(Math.abs(q[4])<1&&1+q[3]+q[4]>0&&1-q[3]+q[4]>0))return false;
    seen.add(slot);
   }
@@ -216,14 +366,14 @@ class DlmsCore{
  constructor(fs){
   this.fs=fs;this.p=null;this.wp=0;this.n=Math.ceil(fs*.15)+4;this.frames=0;this.faults=0;this.rejected=0;this.clips=0;this.block=0;
   this.smooth=1-Math.exp(-1/(fs*.01));this.ramp=Math.max(1,Math.round(fs*.012));this.delayRamp=Math.max(1,Math.round(fs*.02));
-  this.ch=Array.from({length:4},()=>({slots:Array.from({length:54},()=>({q:IDENTITY.slice(),to:IDENTITY.slice(),step:[0,0,0,0,0],left:0,on:false,remove:false,z1:0,z2:0})),active:[],g:1,cr:0,gain:0,env:0,line:new Float64Array(this.n),dly:0,oldDly:0,nextDly:0,tap:delayTap(0),oldTap:delayTap(0),nextTap:delayTap(0),dlyLeft:0,pendingDly:null,rL:0,rR:0,targetL:0,targetR:0}));
-  this.dec=Math.exp(-1/(fs*.02));this.phase=0;this.t=0;this.pink=[[0,0,0],[0,0,0]];this.test={kind:'silent',freq:1000,rev:0};
+  this.ch=Array.from({length:4},()=>({slots:Array.from({length:MAX_BIQUADS},()=>({q:IDENTITY.slice(),to:IDENTITY.slice(),step:[0,0,0,0,0],left:0,on:false,remove:false,z1:0,z2:0})),active:[],g:1,cr:0,gain:0,env:0,line:new Float64Array(this.n),dly:0,oldDly:0,nextDly:0,tap:delayTap(0),oldTap:delayTap(0),nextTap:delayTap(0),dlyLeft:0,pendingDly:null,rL:0,rR:0,targetL:0,targetR:0}));
+  this.fir=Array.from({length:4},()=>new FirLine(fs));this.firDelays=[0,0];this.dyn=Array.from({length:4},()=>new Dynamics(fs));this.delays=[0,0];this.tpOver=0;this.dec=Math.exp(-1/(fs*.02));this.phase=0;this.t=0;this.pink=[[0,0,0],[0,0,0]];this.test={kind:'silent',freq:1000,rev:0};
   this.reset();
  }
- reset(){const z=v=>[v,v,v,v];this.m={out:z(0),gr:z(1),cr:z(0),ci:z(0),co:z(0),frames:this.frames,faults:this.faults,rejected:this.rejected,clips:this.clips,block:this.block};}
+ reset(){const z=v=>[v,v,v,v];this.m={out:z(0),gr:z(1),cr:z(0),ci:z(0),co:z(0),tp:z(0),rms:z(0),tpOver:this.tpOver,delays:this.delays.slice(),frames:this.frames,faults:this.faults,rejected:this.rejected,clips:this.clips,block:this.block};}
  clearSignal(){
   this.wp=0;this.phase=0;this.t=0;this.pink.forEach(x=>x.fill(0));
-  for(const s of this.ch){s.line.fill(0);s.g=1;s.cr=0;s.gain=0;s.env=0;s.slots.forEach(q=>{q.z1=q.z2=0;});}
+  this.fir.forEach(f=>f.clear());this.dyn.forEach(d=>d.resetSignal());for(const s of this.ch){s.line.fill(0);s.g=1;s.cr=0;s.gain=0;s.env=0;s.slots.forEach(q=>{q.z1=q.z2=0;});}
  }
  setTest(test){
   if(!test||!['silent','file','tab','pink','sine','sweep'].includes(test.kind))return;
@@ -234,7 +384,7 @@ class DlmsCore{
   if(!validDspPacket(p,this.fs)){this.rejected++;return false;}
   for(let c=0;c<4;c++){
    const s=this.ch[c],d=p.ch[c],desired=new Map(d.f);[s.targetL,s.targetR]=weights(d);
-   for(let slot=0;slot<54;slot++){
+   for(let slot=0;slot<MAX_BIQUADS;slot++){
     const q=s.slots[slot],target=desired.get(slot)||IDENTITY;
     if(q.to.some((v,i)=>v!==target[i])){
      q.to=target.slice();q.left=this.ramp;
@@ -252,7 +402,15 @@ class DlmsCore{
     else this.beginDelay(s,d.dly);
    }else s.pendingDly=null;
   }
-  this.p=p;return true;
+  p={ch:p.ch.map(d=>({...d,dyn:d.dyn?{...d.dyn,rmsLin:Math.pow(10,d.dyn.rms/20)}:defaultDynamics()}))};
+  const fd=firPairDelays(p);for(let c=0;c<4;c++)this.fir[c].request(kernelOf(p.ch[c]),fd[c<2?0:1]);this.firDelays=fd;
+  const delays=pairDelays(p,this.fs);
+  for(let pair=0;pair<2;pair++){
+   const c=pair*2,changed=this.p&&(delays[pair]!==this.delays[pair]||[c,c+1].some(i=>dynMode(p.ch[i])!==dynMode(this.p.ch[i])));
+   this.dyn[c].request(delays[pair],p.ch[c],!!changed);this.dyn[c+1].request(delays[pair],p.ch[c+1],!!changed);if(changed)this.ch[c].env=this.ch[c+1].env=0;
+  }
+  if(this.p)for(let c=0;c<4;c++)if((this.p.ch[c].dyn?.detector||0)!==(p.ch[c].dyn?.detector||0)){this.dyn[c].compRms=0;this.ch[c].env=0;}
+  this.delays=delays;this.p=p;return true;
  }
  beginDelay(s,n){s.oldDly=s.dly;s.nextDly=n;s.oldTap=s.tap;s.nextTap=delayTap(n);s.dlyLeft=this.delayRamp;s.pendingDly=null;}
  chain(c,x){
@@ -265,6 +423,7 @@ class DlmsCore{
    const q=z.q,y=q[0]*x+z.z1;z.z1=q[1]*x-q[3]*y+z.z2;z.z2=q[2]*x-q[4]*y;
    if(!Number.isFinite(y)||!Number.isFinite(z.z1)||!Number.isFinite(z.z2)||Math.abs(y)>1e6||Math.abs(z.z1)>1e7||Math.abs(z.z2)>1e7){z.z1=z.z2=0;this.faults++;x=0;}else x=y;
   }
+  x=this.fir[c].tick(x);if(!Number.isFinite(x)){this.faults++;this.fir[c].clear();x=0;}
   s.line[this.wp]=x;s.gain+=(d.gain-s.gain)*this.smooth;
   if(s.dlyLeft){
    const a=1-s.dlyLeft/this.delayRamp,old=readTap(s.line,this.wp,s.oldTap),next=readTap(s.line,this.wp,s.nextTap);x=(old+(next-old)*a)*s.gain;
@@ -272,18 +431,17 @@ class DlmsCore{
   }else x=readTap(s.line,this.wp,s.tap)*s.gain;
   const k=d.comp,ci=Math.abs(x);if(ci>m.ci[c])m.ci[c]=ci;
   if(k){
-   s.env=Math.max(ci,s.env*this.dec);
+   if(d.dyn?.detector===1){const a=this.dyn[c];a.compRms+=(ci*ci-a.compRms)*a.rmsCompAlpha;s.env=Math.sqrt(Math.max(0,a.compRms));}
+   else{s.env=Math.max(ci,s.env*this.dec);this.dyn[c].compRms=0;}
    const over=20*Math.log10(s.env+1e-9)-k.t,h=k.k/2;
    const want=over<=-h?0:k.k>0&&over<h?k.slope*(over+h)*(over+h)/(2*k.k):k.slope*over;
    s.cr=want+(s.cr-want)*(want<s.cr?k.att:k.rel);
    if(s.cr<m.cr[c])m.cr[c]=s.cr;
    x*=Math.pow(10,(s.cr+k.mk)/20);
-  }else{s.cr=0;s.env=0;}
-  if(!Number.isFinite(x)){s.cr=0;s.env=0;s.g=1;this.faults++;x=0;}
+  }else{s.cr=0;s.env=0;this.dyn[c].compRms=0;}
+  if(!Number.isFinite(x)){s.cr=0;s.env=0;this.dyn[c].clear(this.delays[c<2?0:1],false);this.faults++;x=0;}
   const ax=Math.abs(x);if(ax>m.co[c])m.co[c]=ax;
-  const gt=ax>d.thr?d.thr/ax:1;
-  s.g=gt<s.g?gt:gt+(s.g-gt)*d.rel;
-  x*=s.g;if(s.g<m.gr[c])m.gr[c]=s.g;
+  const beforeTP=m.tpOver;x=this.dyn[c].tick(x,d,m,c);this.tpOver+=m.tpOver-beforeTP;
   const am=Math.abs(x);if(am>m.out[c])m.out[c]=am;
   if(c>=2)return x; // float headroom: do not hard clip before routing
   if(am>1)this.clips++;
@@ -307,7 +465,7 @@ class DlmsCore{
   // Remove completed bypassed slots in place outside sample loop.
   for(const s of this.ch){let n=0;for(const z of s.active)if(z.on||z.left)s.active[n++]=z;s.active.length=n;}
  }
- report(){this.m.frames=this.frames;this.m.faults=this.faults;this.m.rejected=this.rejected;this.m.clips=this.clips;this.m.block=this.block;return this.m;}
+ report(){this.m.frames=this.frames;this.m.faults=this.faults;this.m.rejected=this.rejected;this.m.clips=this.clips;this.m.block=this.block;this.m.tpOver=this.tpOver;this.m.delays=[this.dyn[0].delay,this.dyn[2].delay];this.m.firDelays=[this.fir[0].delay,this.fir[2].delay];return this.m;}
 }
 if(typeof registerProcessor==='function'){
  registerProcessor('dlms',class extends AudioWorkletProcessor{
@@ -349,6 +507,10 @@ const NP=PD.length;
 const cfg=[0,1,2,3].map(c=>PD.map((d,i)=>i===0?c%2:d.def));
 const legacyRoute=src=>[0,1].map(i=>({on:src===2||src===i,db:src===2?20*Math.log10(.5):0}));
 let routing=[legacyRoute(0),legacyRoute(1)];
+let dynamics=Array.from({length:4},defaultDynamics);
+let phaseSettings=Array.from({length:4},defaultPhase);
+const firCache=new Map();
+function cachedFir(c){const key=FS+'|'+JSON.stringify(phaseSettings[c]);const old=firCache.get(c);if(old?.key===key)return old.h;const h=buildFir(phaseSettings[c],FS);firCache.set(c,{key,h});return h;}
 function setRoute(c,i,on,db){
  if(![0,1].includes(c)||![0,1].includes(i)||typeof on!=='boolean'||!Number.isFinite(db))throw Error('Routing tidak valid');
  routing[c][i]={on,db:clamp(db,-60,0)};
@@ -384,25 +546,66 @@ const setF=(c,p,v)=>{cfg[c][p]=fix(p,v);if(p===0&&c<2)routing[c]=legacyRoute(cfg
 function toggleX(c,hp){const v=cfg[c],on=hp?HPF_ON:LPF_ON,f=hp?1:3;
  v[on]=v[on]?0:1;changed();render();}
 const lin=db=>Math.pow(10,db/20);
-function filters(v){
+function filters(v,c=cfg.indexOf(v)){
  const f=[];
  const xo=(freq,sl,tp,kind,base)=>XO[tp][sl].forEach(([q,m],i)=>f.push([base+i,design(kind,sectionFreq(freq,m,kind==='hp'),0,q)]));
  if(hpAct(v))xo(v[1],v[2],v[70],'hp',0);
  if(lpAct(v))xo(v[3],v[4],v[71],'lp',4);
  for(let b=0;v[PEQ_ON]&&b<15;b++){const o=6+b*4;if(Math.abs(v[o+2])>=.05)f.push([8+b,design(v[o],effectiveFreq(v[o+1]),v[o+2],v[o+3])]);}
  if(v[G_ON])GF.forEach((fq,i)=>{if(Math.abs(v[G0+i])>=.05)f.push([23+i,design(0,effectiveFreq(fq),v[G0+i],4.32)]);});
+ if(c>=0&&phaseSettings[c].apOn)f.push([54,allpass(phaseSettings[c].apHz,phaseSettings[c].apQ,FS)]);
  return f;
 }
 function params(){
  return {ch:cfg.map((v,c)=>{
   let g=v[67]<=-60?0:lin(v[67]);if(!v[73])g=1;if(v[MUTE])g=0;
-  return {src:v[0],...(c<2?{mix:routing[c].map(x=>x.on?lin(x.db):0)}:{}),f:filters(v),dly:v[72]?clamp(v[66]*FS/1000,0,(c<2?150:50)*FS/1000):0,
+  return {fir:cachedFir(c),dyn:{...dynamics[c],rmsLin:lin(dynamics[c].rms)},src:v[0],...(c<2?{mix:routing[c].map(x=>x.on?lin(x.db):0)}:{}),f:filters(v),dly:v[72]?clamp(v[66]*FS/1000,0,(c<2?150:50)*FS/1000):0,
    gain:v[5]?-g:g,comp:v[C_ON]?{t:v[C_ON+1]-12,slope:1/v[C_ON+2]-1,k:v[C_ON+5],att:Math.exp(-1/(FS*v[C_ON+3]/1000)),rel:Math.exp(-1/(FS*v[C_ON+4]/1000)),mk:v[C_ON+6]}:null,thr:v[74]?lin(v[68]-12):1e9,rel:Math.exp(-1/(FS*v[69]/1000))};})};
 }
 
-/* ---------- audio lifecycle V1.6 ---------- */
+/* ---------- digital phase model (linear steady-state; dynamics amplitude excluded) ---------- */
+const mulC=(a,b)=>[a[0]*b[0]-a[1]*b[1],a[0]*b[1]+a[1]*b[0]];
+const divC=(a,b)=>{const n=b[0]*b[0]+b[1]*b[1];return n>1e-30?[(a[0]*b[0]+a[1]*b[1])/n,(a[1]*b[0]-a[0]*b[1])/n]:[0,0];};
+const rot=(w,d)=>[Math.cos(w*d),-Math.sin(w*d)];
+const magC=a=>Math.hypot(a[0],a[1]),argC=a=>Math.atan2(a[1],a[0]),diffC=(a,b)=>Math.atan2(a[1]*b[0]-a[0]*b[1],a[0]*b[0]+a[1]*b[1]);
+function polyC(q,w){let re=0,im=0;for(let i=0;i<q.length;i++){re+=q[i]*Math.cos(w*i);im-=q[i]*Math.sin(w*i);}return [re,im];}
+function firAmp(h,w){let a=h[0],c=Math.cos(w),prev=1,curr=c;for(let i=1;i<h.length;i++){a+=2*h[i]*curr;const next=2*c*curr-prev;prev=curr;curr=next;}return a;}
+function channelResponse(d,w,fd,dd,manual=true){
+ let h=[d.gain,0];
+ const c1=Math.cos(w),s1=Math.sin(w),c2=Math.cos(2*w),s2=Math.sin(2*w);
+ for(const [,q] of d.f)h=mulC(h,divC([q[0]+q[1]*c1+q[2]*c2,-q[1]*s1-q[2]*s2],[1+q[3]*c1+q[4]*c2,-q[3]*s1-q[4]*s2]));
+ const a=firAmp(kernelOf(d),w);h=mulC(h,[a,0]);h=mulC(h,rot(w,fd+dd));
+ if(manual){const tap=delayTap(d.dly);h=mulC(h,rot(w,tap.n));if(!tap.exact)h=mulC(h,polyC(tap.w,w));}
+ return h;
+}
+function responseModel(p,fs,source=-1,selected=0,manual=true,compensate=false){
+ const fd=firPairDelays(p),dd=pairDelays(p,fs),base=selected<2?0:2;
+ return (f,c)=>{
+  const w=2*Math.PI*f/fs;
+  if(source<0){const i=base+c,j=i<2?0:1,h=channelResponse(p.ch[i],w,fd[j],dd[j],manual);return compensate?mulC(h,rot(w,-fd[j]-dd[j]-(manual?p.ch[i].dly:0))):h;}
+  const out=p.ch[c],input=p.ch[2+source],weight=weights(out)[source];
+  const h=mulC([weight,0],mulC(channelResponse(input,w,fd[1],dd[1],true),channelResponse(out,w,fd[0],dd[0],manual)));return compensate?mulC(h,rot(w,-fd[0]-fd[1]-dd[0]-dd[1]-input.dly-(manual?out.dly:0))):h;
+ };
+}
+function phasePoint(model,f,c,fs){
+ const a=model(f,c),m=magC(a);if(!Number.isFinite(m)||m<1e-5)return null;
+ const delta=Math.min(.05,Math.max(.002,f*.0001)),lo=model(f-delta,c),hi=model(f+delta,c);
+ if(magC(lo)<1e-5||magC(hi)<1e-5)return null;
+ return {db:20*Math.log10(m),phase:argC(a)*180/Math.PI,gd:-diffC(hi,lo)/(4*Math.PI*delta)*1000,complex:a};
+}
+function alignDistances(d0,d1,temp,g0=0,g1=0){
+ if(![d0,d1,temp,g0,g1].every(Number.isFinite)||d0<0||d1<0||d0>100||d1>100||temp< -10||temp>50)return null;
+ const speed=331.3+.606*temp,a=d0/speed*1000+g0,b=d1/speed*1000+g1;
+ return {d:[Math.max(0,b-a),Math.max(0,a-b)],speed};
+}
+function phaseTrim(a,b,f){
+ if(!a||!b||!Number.isFinite(f)||f<=0)return null;
+ const deg=diffC(a.complex,b.complex)*180/Math.PI,ms=deg/360/f*1000;
+ return {deg,d:[Math.max(0,ms),Math.max(0,-ms)]};
+}
+/* ---------- audio lifecycle V1.8 ---------- */
 let ctx=null,node=null,core=null,player=null,fileNode=null,selectedFile=null,fileURL=null,loadedFileURL=null,fileEpoch=0,running=false,an=[],spec=null,mix=null,outputGate=null;
-let initPromise=null,runQueue=Promise.resolve(),sendTimer=null,engineMode='Belum aktif',lastBeat=0,stats={frames:0,faults:0,rejected:0,clips:0,block:0},selectedSink='',captureEpoch=0,tabStream=null,tabNode=null,pending=null,captureBusy=false;
+let initPromise=null,runQueue=Promise.resolve(),sendTimer=null,engineMode='Belum aktif',lastBeat=0,stats={frames:0,faults:0,rejected:0,clips:0,block:0,tpOver:0,delays:[0,0],firDelays:[0,0],tp:[0,0,0,0],rms:[0,0,0,0]},selectedSink='',captureEpoch=0,tabStream=null,tabNode=null,pending=null,captureBusy=false;
 let localRejected=0,sourceRevision=0,requestedRate=48000,fallbackFrames=2048,fftFrames=8192;
 let playlist=[],trackIndex=-1,playlistFinished=false,repeatMode='off',playlistKey=0;
 const zz=v=>[v,v,v,v],lvl={out:zz(0),gr:zz(1),cr:zz(0),ci:zz(0),co:zz(0)};
@@ -419,7 +622,7 @@ function flushSend(){
 function send(){if(node&&sendTimer===null)sendTimer=setTimeout(flushSend,20);}
 function take(m){
  if(!m||!Array.isArray(m.out))return;
- lastBeat=performance.now();stats={frames:m.frames||0,faults:m.faults||0,rejected:(m.rejected||0)+localRejected,clips:m.clips||0,block:m.block||0};
+ lastBeat=performance.now();stats={frames:m.frames||0,faults:m.faults||0,rejected:(m.rejected||0)+localRejected,clips:m.clips||0,block:m.block||0,tpOver:m.tpOver||0,delays:m.delays||[0,0],firDelays:m.firDelays||[0,0],tp:m.tp||[0,0,0,0],rms:m.rms||[0,0,0,0]};
  for(let c=0;c<4;c++){
   for(const k of ['out','ci','co'])if(Number.isFinite(m[k]?.[c]))lvl[k][c]=Math.max(lvl[k][c],m[k][c]);
   for(const k of ['gr','cr'])if(Number.isFinite(m[k]?.[c]))lvl[k][c]=Math.min(lvl[k][c],m[k][c]);
@@ -444,6 +647,11 @@ function updateAudioInfo(){
  $('latencyDetail').textContent='Blok DSP: '+(stats.block?stats.block+' sampel / '+ms(stats.block/FS):'n/a')+' • Base: '+ms(lag)+' • Output browser: '+ms(outLag)+' • FFT: '+fftFrames+' / '+(FS/fftFrames).toFixed(2)+' Hz per bin';
  $('clipDetail').textContent='Output hard clip: '+stats.clips.toLocaleString('id-ID')+' sampel (kumulatif sejak reset; bukan true peak).';
  $('clipDetail').style.color=stats.clips?'#fbbf24':'';
+ const ds=ctx?stats.delays:pairDelays(params(),FS),db=v=>v>1e-8?(20*Math.log10(v)).toFixed(1):'−∞';
+ $('dynDetail').textContent='Dynamics (IN + OUT): '+ms((ds[0]+ds[1])/FS)+' • TP melewati ceiling (estimasi): '+stats.tpOver;
+ const fd=ctx?stats.firDelays:firPairDelays(params());$('firDetail').textContent='FIR delay (IN + OUT): '+ms(fd[1]/FS)+' + '+ms(fd[0]/FS)+' = '+ms((fd[0]+fd[1])/FS)+' • belum termasuk dynamics, manual delay, I/O';
+ const dl=$('dynLive');if(dl)dl.textContent='Ceiling '+(cfg[ch][68]-12).toFixed(1)+' dBFS • '+(dynamics[ch].mode===2&&cfg[ch][74]?'Peak 4×: '+db(stats.tp[ch])+' dBTP est. • ':dynamics[ch].mode===3&&cfg[ch][74]?'RMS detector: '+db(stats.rms[ch])+' dBFS • ':'')+'Delay tambahan kanal: '+ms(ds[ch<2?0:1]/FS)+' • GR '+(S(ch).grv||0).toFixed(1)+' dB';
+
  if(stale)$('health').style.color='#fbbf24';else $('health').style.color='';
  $('au').textContent=running&&st!=='running'?'▶ RESUME AUDIO':running?'■ STOP SUARA':'▶ MULAI SUARA';
 }
@@ -452,7 +660,7 @@ async function disposeAudio(){
  const old=ctx;ctx=null;node=null;core=null;outputGate=null;mix=null;an=[];spec=null;initPromise=null;
  if(sendTimer!==null){clearTimeout(sendTimer);sendTimer=null;}
  if(old&&old.state!=='closed')try{await old.close();}catch(e){}
- engineMode='Belum aktif';localRejected=0;stats={frames:0,faults:0,rejected:0,clips:0,block:0};lastBeat=0;clearMeters();updateAudioInfo();
+ engineMode='Belum aktif';localRejected=0;stats={frames:0,faults:0,rejected:0,clips:0,block:0,tpOver:0,delays:[0,0],firDelays:[0,0],tp:[0,0,0,0],rms:[0,0,0,0]};lastBeat=0;clearMeters();updateAudioInfo();
 }
 async function init(){
  if(initPromise)return initPromise;
@@ -684,35 +892,38 @@ setInterval(updateAudioInfo,500);
 window.addEventListener('pageshow',e=>{if(e.persisted)disposeAudio();});
 window.addEventListener('pagehide',()=>{running=false;setOutputGate(true);releaseFilePlayer();stopTab();if(ctx&&ctx.state!=='closed')ctx.close().catch(()=>{});ctx=null;node=null;initPromise=null;});
 
-/* ---------- diagnostik DSP V1.6 ---------- */
+/* ---------- diagnostik DSP V1.8 ---------- */
 function dspDiagnostics(){
  const issues=[],notes=[];
  if(FS!==48000)notes.push('Sample rate simulator '+FS+' Hz; firmware berjalan pada 48000 Hz. Respons filter/delay tidak identik.');
  let total=0;
  for(let c=0;c<4;c++){
   const v=cfg[c],f=filters(v);total=Math.max(total,f.length);
-  if(f.length>54)issues.push(NM[c]+': '+f.length+' biquad aktif, melebihi kapasitas 54.');
+  if(f.length>MAX_BIQUADS)issues.push(NM[c]+': '+f.length+' biquad aktif, melebihi kapasitas 55.');
   if(!Number.isInteger(v[0])||v[0]<0||v[0]>2)issues.push(NM[c]+': routing tidak valid.');
   if(v[66]>(c<2?150:50))issues.push(NM[c]+': delay melewati batas buffer.');
   const slots=new Set();
   for(const [slot,q] of f){
-   if(slot<0||slot>=54||slots.has(slot))issues.push(NM[c]+': indeks biquad '+slot+' tidak valid/duplikat.');
+   if(slot<0||slot>=MAX_BIQUADS||slots.has(slot))issues.push(NM[c]+': indeks biquad '+slot+' tidak valid/duplikat.');
    slots.add(slot);
    if(!q.every(Number.isFinite))issues.push(NM[c]+': koefisien filter bukan angka finite.');
    else if(!(Math.abs(q[4])<1 && 1+q[3]+q[4]>0 && 1-q[3]+q[4]>0))issues.push(NM[c]+': filter pada slot '+slot+' berpotensi tidak stabil.');
   }
   if(cfg[c].some(x=>!Number.isFinite(x)))issues.push(NM[c]+': ditemukan parameter NaN/Infinity.');
  }
- notes.push('Maksimum biquad aktif per kanal: '+total+'/54.');
+ notes.push('Maksimum biquad aktif per kanal: '+total+'/55.');
  notes.push('Engine '+engineMode+' | Context '+(ctx?.state||'off')+' | Frames '+stats.frames+' | Fault '+stats.faults+' | Reject '+stats.rejected);
  if(stats.faults)issues.push('DSP mendeteksi '+stats.faults+' sampel/state abnormal; output abnormal ditahan. Reset engine dan evaluasi filter.');
  if(stats.rejected)issues.push('DSP menolak '+stats.rejected+' paket parameter tidak valid.');
  if(!validDspPacket(params(),FS))issues.push('Paket parameter DSP tidak valid.');
- notes.push('Kontrak DSP browser: '+NP+' parameter dasar + matrix 2×2. Firmware V1.6: 118 dasar + 4 parameter routing per kanal; 48000 Hz.');
+ notes.push('Kontrak DSP browser: '+NP+' parameter dasar + matrix 2×2. Firmware V1.8: 118 dasar + 4 routing + 4 dynamics + 10 phase/FIR per kanal; 48000 Hz.');
  notes.push('Output hard clip: '+stats.clips+' sampel. Blok DSP '+(stats.block||'n/a')+' sampel; FFT '+fftFrames+'.');
  if(stats.clips)issues.push('Output pernah melewati full scale; kurangi gain/headroom sebelum output.');
  if(20000>.49*FS)notes.push('Batas frekuensi efektif pada sample rate ini: '+Math.round(.49*FS)+' Hz.');
- notes.push('Limiter: peak limiter tanpa look-ahead; bukan proteksi true-peak.');
+ notes.push('Dynamics delay: IN '+(stats.delays[1]*1000/FS).toFixed(2)+' ms + OUT '+(stats.delays[0]*1000/FS).toFixed(2)+' ms. Estimasi peak 4× di atas ceiling: '+stats.tpOver+'.');
+ if(stats.tpOver)issues.push('Estimasi intersample peak pernah melebihi ceiling. Turunkan threshold dan periksa headroom.');
+ notes.push('TP 4× interpolasi FIR 24 tap dengan margin 1 dB: belum terkalibrasi standar; bukan jaminan proteksi speaker.');
+ notes.push('FIR tambahan (IN / OUT): '+(stats.firDelays[1]*1000/FS).toFixed(2)+' / '+(stats.firDelays[0]*1000/FS).toFixed(2)+' ms. Model fase bersifat digital, bukan ukur akustik.');
  notes.push('Diagnostik memeriksa parameter, koefisien dan heartbeat; bukan SPL, kualitas audio fisik, CPU hardware, atau verifikasi headset.');
  const report=(issues.length?'PERLU DIPERIKSA:\n• '+[...new Set(issues)].join('\n• '):'LULUS pemeriksaan parameter dan stabilitas koefisien.')+'\n\n'+notes.join('\n');
  $('diagReport').hidden=false;$('diagReport').textContent=report;$('diagReport').style.color=issues.length?'#f59e0b':'#4ade80';
@@ -822,14 +1033,14 @@ function graph(){
  }
  const v=cfg[ch];
  const curve=(c,color,width,dash)=>{
-  const key=FS+'|'+W()+'|'+H()+'|'+cfg[c].join(',');
+  const key=FS+'|'+W()+'|'+H()+'|'+cfg[c].join(',')+'|'+JSON.stringify(phaseSettings[c]);
   let cached=curveCache.get(c);
   if(!cached||cached.key!==key){
    const st=filters(cfg[c]).map(f=>f[1]),points=[];
    for(let px=0;px<=W();px+=3){
     const w=2*Math.PI*Math.min(fx(px),.499*FS)/FS,c1=Math.cos(w),s1=Math.sin(w),c2=Math.cos(2*w),s2=Math.sin(2*w);let db=0;
     for(const [b0,b1,b2,a1,a2] of st){const m=Math.hypot(b0+b1*c1+b2*c2,b1*s1+b2*s2)/Math.max(1e-12,Math.hypot(1+a1*c1+a2*c2,a1*s1+a2*s2));db+=20*Math.log10(Math.max(m,1e-12));}
-    points.push([px,clamp(y(db),-4,H()+4)]);
+    db+=20*Math.log10(Math.max(1e-12,Math.abs(firAmp(cachedFir(c),w))));points.push([px,clamp(y(db),-4,H()+4)]);
    }
    cached={key,points};curveCache.set(c,cached);
   }
@@ -858,7 +1069,7 @@ cv.onpointerup=cv.onpointercancel=()=>{if(dragging){dragging=false;render();}};
 cv.addEventListener('wheel',e=>{const b=near(...at(e));if(b<0)return;e.preventDefault();band=b;const i=9+b*4;cfg[ch][i]=fix(i,cfg[ch][i]*(e.deltaY<0?1.15:1/1.15));changed();render();},{passive:false});
 
 /* ---------- editor angka ---------- */
-let binds=[],gfaders=[],slides=[],delays=[];
+let binds=[],gfaders=[],slides=[],delays=[],dynBinds=[];
 function control(p,c=ch){
  const d=PD[p];let e;
  if(d.k===0){e=el('select',{},...d.l.map((t,n)=>el('option',{value:n,textContent:t})));}
@@ -890,11 +1101,98 @@ function delayView(){
   el('div',{className:'mut',textContent:'Jarak dihitung dengan cepat rambat suara 343 m/s (suhu sekitar 20 °C). Langkah 0,01 ms ≈ 3,4 mm. Interpolasi Lagrange, bukan akurasi pengukuran akustik.'}));
 }
 const field=(t,c)=>el('label',{className:'f'},t,c);
+function dynCtl(key,c=ch){
+ const d=dynamics[c],options=key==='mode'?['Classic peak (0 ms)','Look-ahead peak','TP 4× (estimasi)','RMS + Peak']:key==='detector'?['Peak','RMS 30 ms']:null;
+ const e=options?el('select',{},...options.map((x,i)=>el('option',{value:i,textContent:x}))):el('input',{type:'number',min:key==='look'?1:-48,max:key==='look'?10:0,step:.1});
+ e.setAttribute('aria-label',NM[c]+' '+({mode:'Limiter mode',look:'Look-ahead ms',rms:'RMS threshold dBFS',detector:'Compressor detector'}[key]));
+ e.value=d[key];e.onchange=()=>{if(e.value==='')return;const v=Number(e.value);if(Number.isFinite(v)){dynamics[c][key]=options?clamp(Math.round(v),0,options.length-1):Math.round(clamp(v,+e.min,+e.max)*10)/10;changed();}render();};
+ dynBinds.push([e,key,c]);return e;
+}
+function limiterView(){
+ const c=ch,d=dynamics[c];
+ return el('div',{},el('h3',{textContent:'Advanced Limiter'}),field('Limiter',control(74,c)),field('Threshold (meter dB)',control(68,c)),slide(68,c),
+ field('Release (ms)',control(69,c)),slide(69,c),field('Mode',dynCtl('mode',c)),
+ ...(d.mode?[field('Look-ahead (ms)',dynCtl('look',c))]:[]),...(d.mode===3?[field('RMS target (dBFS)',dynCtl('rms',c))]:[]),
+ el('div',{id:'dynLive',className:'mut',style:'color:#38bdf8',textContent:'Dynamics delay dan gain reduction saat engine aktif'}),
+ el('div',{className:'mut',textContent:'Skala threshold ZURA +12 dB = 0 dBFS. '+(d.mode===2?'4× FIR dengan margin 1 dB, estimasi bukan true peak terkalibrasi. ':d.mode===3?'RMS 50 ms + batas peak terpisah. ':'')+'Perubahan mode/delay: fade-out 5 ms, isi buffer pasangan kanal, fade-in 5 ms (jeda singkat).'}));
+}
+let phaseSource=-1,phaseFreq=100,phaseComp=false,alignForm={a:0,b:0,temp:20,mode:0};
+function phaseCtl(key,c=ch){
+ const d=phaseSettings[c],bool=key==='on'||key==='apOn',opts=bool?['OFF','ON']:key==='taps'?FIR_TAPS:null;
+ const ranges={low:[-12,12,.1],mid:[-12,12,.1],high:[-12,12,.1],loHz:[80,1200,1],hiHz:[1800,12000,1],apHz:[20,20000,1],apQ:[.3,10,.01]};
+ let e;
+ if(opts)e=el('select',{},...opts.map((v,i)=>el('option',{value:bool?i:v,textContent:bool?v:v+' taps'})));
+ else{const [min,max,step]=ranges[key];e=el('input',{type:'number',min,max,step});}
+ e.setAttribute('aria-label',NM[c]+' '+key);
+ e.value=bool?+d[key]:d[key];e.onchange=()=>{
+  const v=+e.value;if(e.value===''||!Number.isFinite(v)){e.value=bool?+phaseSettings[c][key]:phaseSettings[c][key];return;}
+  if(bool)phaseSettings[c][key]=!!v;else if(key==='taps'){if(FIR_TAPS.includes(v))phaseSettings[c][key]=v;}else{const [min,max,step]=ranges[key];phaseSettings[c][key]=clamp(+(Math.round(v/step)*step).toFixed(4),min,max);}
+  changed();render();
+ };return e;
+}
+const plotText=(v,n=2)=>Number.isFinite(v)?v.toFixed(n):'—';
+function phaseCanvas(id){return el('canvas',{id,width:720,height:210,style:'width:100%;height:210px;background:#070a0f;border:1px solid #263246;border-radius:5px;display:block'});}
+function phaseView(){
+ const c=ch,d=phaseSettings[c];
+ const src=el('select',{ariaLabel:'Phase comparison source'},...['Respons lokal pasangan kanal','Jalur IN 1 → OUT 1 / OUT 2','Jalur IN 2 → OUT 1 / OUT 2'].map((v,i)=>el('option',{value:i-1,textContent:v})));
+ src.value=phaseSource;src.onchange=()=>{phaseSource=+src.value;refreshPhase();};
+ const plotMode=el('select',{ariaLabel:'Phase plot mode'},el('option',{value:0,textContent:'Fase total'}),el('option',{value:1,textContent:'Kompensasi delay nominal'}));plotMode.value=+phaseComp;plotMode.onchange=()=>{phaseComp=!!+plotMode.value;refreshPhase();};
+ const freq=el('input',{type:'number',min:20,max:20000,step:1,value:phaseFreq,ariaLabel:'Phase reference Hz'});freq.onchange=()=>{phaseFreq=clamp(+freq.value||100,20,20000);freq.value=phaseFreq;refreshPhase();};
+ const num=(k,label,min,max,step)=>{const e=el('input',{type:'number',min,max,step,value:alignForm[k],ariaLabel:label});e.onchange=()=>{alignForm[k]=clamp(+e.value||0,min,max);e.value=alignForm[k];refreshPhase();};return field(label,e);};
+ const am=el('select',{},el('option',{value:0,textContent:'Jarak saja'}),el('option',{value:1,textContent:'Jarak + group delay digital'}));am.value=alignForm.mode;am.onchange=()=>{alignForm.mode=+am.value;refreshPhase();};
+ return [chHead('Phase & FIR'),el('div',{className:'grid2'},
+ el('div',{},el('h3',{textContent:'Linear-phase FIR EQ'}),field('FIR',phaseCtl('on')),field('Panjang filter',phaseCtl('taps')),field('Low gain (dB)',phaseCtl('low')),field('Mid gain (dB)',phaseCtl('mid')),field('High gain (dB)',phaseCtl('high')),field('Low / mid split (Hz)',phaseCtl('loHz')),field('Mid / high split (Hz)',phaseCtl('hiHz')),el('div',{className:'mut',textContent:'Blackman 3 band. FIR aktif '+d.taps+' taps → '+((d.taps-1)/2/FS*1000).toFixed(2)+' ms delay dasar. Pasangan mengikuti delay terbesar. Filter pendek tidak tajam di bass; gunakan IIR untuk crossover sub rendah. 513 taps browser eksperimental.'})),
+ el('div',{},el('h3',{textContent:'All-pass phase correction'}),field('AP Filter',phaseCtl('apOn')),field('Center (Hz)',phaseCtl('apHz')),field('Q',phaseCtl('apQ')),el('div',{className:'mut',textContent:'All-pass orde 2 mengubah fase/group delay tanpa mengubah magnitudo ideal. Tuning harus berdasarkan data speaker.'}))),
+ el('h3',{textContent:'Phase Analyzer — respons digital teoritis'}),el('div',{className:'row'},field('Perbandingan',src),field('Frekuensi referensi (Hz)',freq),field('Plot fase',plotMode)),
+ phaseCanvas('phasePlot'),el('div',{className:'mut',textContent:'Fase wrapped ±180°. Garis putus di wrap, jalur null atau perubahan fase terlalu cepat untuk resolusi plot. Kompensasi hanya menghapus delay nominal pada grafik fase, bukan audio, group delay atau angka referensi.'}),phaseCanvas('groupPlot'),
+ el('div',{id:'phaseRead',className:'mut',style:'line-height:1.6;white-space:pre-line'}),el('div',{className:'mut',textContent:'Termasuk crossover, EQ, all-pass, FIR, delay fractional, polaritas, gain, routing dan latency dynamics; tidak memasukkan gain compression/limiting, driver/ruang atau delay perangkat.'}),
+ el('h3',{textContent:'Time Alignment Assistant'}),el('div',{className:'grid2'},el('div',{},num('a','Jarak OUT 1 (m)',0,100,.01),num('b','Jarak OUT 2 (m)',0,100,.01),num('temp','Suhu (°C)',-10,50,1),field('Mode',am),el('div',{id:'alignRead',className:'mut',style:'white-space:pre-line'}),el('button',{id:'alignApply',textContent:'Terapkan delay jarak',onclick:()=>applyAlignment(false)})),
+ el('div',{},el('div',{id:'trimRead',className:'mut',style:'white-space:pre-line'}),el('button',{id:'trimApply',textContent:'Tambahkan phase trim',onclick:()=>applyAlignment(true)}),el('div',{className:'mut',textContent:'Phase trim menyelaraskan fase digital hanya di frekuensi referensi, bukan seluruh band. Gunakan sumber IN yang sama ke kedua OUT. Data jarak menggantikan delay manual OUT1/2; trim menambahkan delay.'}))),
+ el('div',{className:'mut',textContent:'Hasil adalah estimasi digital/geometris, bukan pengukuran mikrofon. Periksa polaritas, respons akustik dan level fisik sebelum live.'})];
+}
+function phaseAnalysis(){
+ const p=params(),model=responseModel(p,FS,phaseSource,ch),at=[phasePoint(model,phaseFreq,0,FS),phasePoint(model,phaseFreq,1,FS)];
+ const dirs=responseModel(p,FS,phaseSource>=0?phaseSource:0,0,false),a=phasePoint(dirs,phaseFreq,0,FS),b=phasePoint(dirs,phaseFreq,1,FS);
+ const align=alignForm.mode===0?alignDistances(alignForm.a,alignForm.b,alignForm.temp):phaseSource>=0&&a&&b?alignDistances(alignForm.a,alignForm.b,alignForm.temp,a.gd,b.gd):null;
+ const trim=phaseSource>=0?phaseTrim(at[0],at[1],phaseFreq):null;return {p,model,at,align,trim};
+}
+function applyAlignment(trim){
+ const a=phaseAnalysis(),next=trim?a.trim:a.align;
+ if(!next){notice('Periksa jalur IN bersama dan data alignment.','warn');return;}
+ const ds=next.d.map((v,i)=>v+(trim&&cfg[i][72]?cfg[i][66]:0));
+ if(ds.some(v=>v>150)){notice('Delay hasil perhitungan >150 ms. Tidak diterapkan.','warn');return;}
+ for(let i=0;i<2;i++){setF(i,66,ds[i]);setF(i,72,1);}
+ changed();render();notice('Delay output diperbarui. Periksa respons akustik sebelum digunakan.','ok');
+}
+function refreshPhase(){
+ if(tab!==6||!$('phasePlot'))return;
+ const {p,model,at,align,trim}=phaseAnalysis(),base=phaseSource>=0?0:ch<2?0:2;
+ const n=360,pts=[[],[]],phasePts=[[],[]],pm=phaseComp?responseModel(p,FS,phaseSource,ch,true,true):model;for(let i=0;i<=n;i++){const f=20*1000**(i/n);for(let c=0;c<2;c++){const v=phasePoint(model,f,c,FS);pts[c].push(v);phasePts[c].push(phaseComp?phasePoint(pm,f,c,FS):v);}}
+ const valid=pts.flat().filter(Boolean),range=Math.max(5,Math.min(500,Math.ceil((valid.length?Math.max(...valid.map(p=>Math.abs(p.gd))):0)/5)*5));
+ function plot(id,field,min,max,title){
+  const cv=$(id),g=cv.getContext('2d'),w=cv.width,h=cv.height,L=51,R=w-5,T=15,B=h-23,Y=v=>B-(v-min)/(max-min)*(B-T),X=f=>L+Math.log10(f/20)/3*(R-L);
+  g.clearRect(0,0,w,h);g.font='11px monospace';g.fillStyle='#94a3b8';g.fillText(title,L,12);
+  for(const f of [20,50,100,200,500,1000,2000,5000,10000,20000]){const x=X(f);g.fillStyle='#253044';g.fillRect(x,T,1,B-T);g.fillStyle='#94a3b8';if(f<20000)g.fillText(f>=1000?f/1000+'k':f,x,B+15);}
+  for(let k=0;k<=4;k++){const v=min+(max-min)*k/4,y=Y(v);g.fillStyle='#253044';g.fillRect(L,y,R-L,1);g.fillStyle='#94a3b8';g.fillText(v.toFixed(field==='phase'?0:1),2,y+4);}
+  g.save();g.beginPath();g.rect(L,T,R-L,B-T);g.clip();
+  (field==='phase'?phasePts:pts).forEach((series,c)=>{g.beginPath();g.strokeStyle=CH[base+c];g.lineWidth=1.7;let last=null;
+   for(let i=0;i<series.length;i++){const p=series[i];if(!p||!Number.isFinite(p[field])){last=null;continue;}const x=L+i/n*(R-L),y=Y(p[field]),f=20*1000**(i/n);
+    const undersampled=last&&field==='phase'&&Math.abs(.36*(f-last.f)*(p.gd+last.gd)/2)>160;
+    if(!last||undersampled||field==='phase'&&Math.abs(p[field]-last.value)>180)g.moveTo(x,y);else g.lineTo(x,y);last={value:p[field],gd:p.gd,f};}g.stroke();});
+  g.fillStyle='#64748b';g.fillRect(X(phaseFreq),T,1,B-T);g.restore();
+ }
+ plot('phasePlot','phase',-180,180,phaseComp?'Phase compensated (°)':'Phase total (°)');plot('groupPlot','gd',-range,range,'Group delay (ms)');
+ $('phaseRead').textContent=at.map((p,i)=>NM[base+i]+': '+(p?plotText(p.db,1)+' dB | '+plotText(p.phase,1)+'° | '+plotText(p.gd,3)+' ms':'jalur OFF / null')).join('\n')+(at[0]&&at[1]?'\nΔ fase '+plotText(diffC(at[0].complex,at[1].complex)*180/Math.PI,1)+'°; Δ group delay '+plotText(at[0].gd-at[1].gd,3)+' ms':'');
+ $('alignRead').textContent=align?'c ≈ '+plotText(align.speed,2)+' m/s\nOUT 1 '+plotText(align.d[0],2)+' ms | OUT 2 '+plotText(align.d[1],2)+' ms':'Pilih jalur IN bersama untuk mode group delay.';
+ $('alignApply').disabled=!align||align.d.some(v=>v>150);
+ $('trimRead').textContent=trim?'Δ fase '+plotText(trim.deg,1)+'° pada '+phaseFreq+' Hz\nTambah OUT 1 '+plotText(trim.d[0],3)+' ms | OUT 2 '+plotText(trim.d[1],3)+' ms':'Pilih jalur IN yang aktif menuju kedua output.';
+ $('trimApply').disabled=!trim||trim.d.some((v,i)=>v+(cfg[i][72]?cfg[i][66]:0)>150);
+}
 function render(){
- binds=[];gfaders=[];slides=[];delays=[];
+ binds=[];gfaders=[];slides=[];delays=[];dynBinds=[];
  $('gt').textContent='Spektrum '+NM[ch];$('gt').style.color=CH[ch];
  [0,1,2,3].forEach(n=>$('s'+n).className=n===ch?'on':'');
- [0,1,2,3,4,5].forEach(n=>$('t'+n).className=n===tab?'on':'');
+ [0,1,2,3,4,5,6].forEach(n=>$('t'+n).className=n===tab?'on':'');
  $('bands').replaceChildren(...[...Array(15).keys()].map(b=>el('button',{textContent:b+1,className:b===band?'on':'',onclick:()=>{band=b;render();}})));
  const o=6+band*4,q=m=>()=>{cfg[ch][o+3]=fix(o+3,cfg[ch][o+3]*m);changed();};
  $('bandctl').replaceChildren(field('Tipe band '+(band+1),control(o)),field('Frekuensi (Hz)',control(o+1)),field('Gain (dB)',control(o+2)),field('Q',control(o+3)),
@@ -905,6 +1203,7 @@ function render(){
   ed.replaceChildren(chHead('PEQ 15 band',PEQ_ON),el('table',{},el('tr',{},...['Band','Tipe','Freq (Hz)','Gain (dB)','Q'].map(t=>el('th',{textContent:t}))),
    ...[...Array(15).keys()].map(b=>el('tr',{},el('td',{textContent:b+1}),...[0,1,2,3].map(k=>el('td',{},control(6+b*4+k)))))));
  }else if(tab===5)ed.replaceChildren(...presetView());
+ else if(tab===6)ed.replaceChildren(...phaseView());
  else if(tab===3)ed.replaceChildren(...geqView());
  else if(tab===4)ed.replaceChildren(...compView());
  else{
@@ -912,7 +1211,7 @@ function render(){
   const xbox=(t,hp,ids)=>{const on=!!cfg[ch][hp?HPF_ON:LPF_ON],b=box(t,ids);
    b.children[0].after(el('button',{textContent:on?'ON':'OFF',className:on?'on':'',ariaLabel:t+' on/off',onclick:()=>toggleX(ch,hp)}));return b;};
   ed.replaceChildren(chHead(tab===1?'Crossover':'Delay & limiter'),el('div',{className:'grid2'},...(tab===1?[xbox('High-pass',true,[1,70,2]),xbox('Low-pass',false,[3,71,4])]
-   :[delayView(),box('Limiter (Thr dB, Rel ms)',[74,68,69]),box('Gain output (dB)',[73,67])])));
+   :[delayView(),limiterView(),box('Gain output (dB)',[73,67])])));
  }
  sync();
 }
@@ -948,7 +1247,7 @@ function compView(){
  const live=el('div',{},el('canvas',{id:'ch',width:760,height:180}),
   el('div',{className:'mut',textContent:'Garis putih = sinyal masuk, area berwarna = sinyal keluar, oranye dari atas = besar tekanan, garis putus-putus = threshold. Sekitar 5 detik terakhir.'}),
   bar('Sinyal masuk','cin','mi','#e8edf5'),bar('Terkompres','cout','mo',CH[c]),el('div',{className:'mut'},'Diturunkan: ',el('b',{id:'cred',style:'color:#f59e0b'}),' dB'));
- return [chHead('Compressor',C_ON),live,el('div',{className:'comp'},el('div',{},...rows),
+ return [chHead('Compressor',C_ON),field('Detector',dynCtl('detector',c)),el('div',{className:'mut',textContent:'Peak: respons transien. RMS: deteksi energi 30 ms; attack/release mengikuti pengaturan compressor.'}),live,el('div',{className:'comp'},el('div',{},...rows),
   el('div',{},el('canvas',{id:'cc',width:200,height:200}),el('div',{className:'mut',textContent:'Mendatar = level masuk, tegak = level keluar (dB). Compressor bekerja setelah fader, sebelum limiter.'})))];
 }
 const hist=[[],[],[],[]],hold=zz(0).map(()=>({i:-60,o:-60,t:0}));
@@ -1019,9 +1318,10 @@ function drawRoute(){
  routeStatus.style.color=risk.length?'#fbbf24':'';
 }
 function sync(){
- drawRoute();
+ drawRoute();if(tab===6)refreshPhase();
  for(const [k,p,c,t] of gfaders){const r=24;k.style.bottom=(cfg[c][p]+r)/(2*r)*100+'%';t.setAttribute('aria-valuenow',cfg[c][p]);}
  compCurve();
+ for(const [e,k,c] of dynBinds)if(document.activeElement!==e)e.value=dynamics[c][k];
  for(const [e,p,c] of binds)if(document.activeElement!==e)e.value=cfg[c][p];
  for(const [e,p,c,pos] of slides)if(document.activeElement!==e)e.value=pos(cfg[c][p]);
  for(const [e,show] of delays)if(document.activeElement!==e)show();
@@ -1035,7 +1335,7 @@ function sync(){
 let syncFrame=0;function changed(){send();if(!syncFrame)syncFrame=requestAnimationFrame(()=>{syncFrame=0;sync();draw();});}
 function pick(c){if(c!==ch){ch=c;render();}draw();}
 [0,1,2,3].forEach(n=>$('s'+n).onclick=()=>pick(n));
-[0,1,2,3,4,5].forEach(n=>$('t'+n).onclick=()=>{tab=n;render();});
+[0,1,2,3,4,5,6].forEach(n=>$('t'+n).onclick=()=>{tab=n;render();});
 
 /* ---------- preset ---------- */
 const mem={};let storageWarning=false;
@@ -1043,7 +1343,7 @@ const sget=k=>{try{const v=localStorage.getItem('dlms.'+k);if(v!==null)return v;
 const sset=(k,v)=>{mem[k]=v;try{localStorage.setItem('dlms.'+k,v);}catch(e){storageWarning=true;}};
 let slot=0,armed=null,msg='',msgUntil=0;
 const used=n=>sget('q'+n)!==null||sget('p'+n)!==null;
-const snap=()=>({schema:'dlms-118-matrix-v1',cfg:cfg.map(v=>v.slice()),routing:routing.map(row=>row.map(x=>({...x})))});
+const snap=()=>({schema:'dlms-118-matrix-dynamics-phase-v1',phase:phaseSettings.map(v=>({...v})),dynamics:dynamics.map(d=>({...d})),cfg:cfg.map(v=>v.slice()),routing:routing.map(row=>row.map(x=>({...x})))});
 const sdel=k=>{delete mem[k];try{localStorage.removeItem('dlms.'+k);}catch(e){}};
 const pname=n=>sget('n'+n)||'';
 const flat=JSON.stringify(snap());           // setelan datar bawaan
@@ -1086,13 +1386,18 @@ function normalizePreset(s){
 }
 function apply(s){
  const next=normalizePreset(s);let routes;
+ const np=s.phase===undefined?Array.from({length:4},defaultPhase):s.phase;if(!Array.isArray(np)||np.length!==4||!np.every(validPhase))throw Error('Setting phase/FIR preset rusak');
+ const nextPhase=np.map(v=>({...defaultPhase(),on:v.on,taps:v.taps,low:v.low,mid:v.mid,high:v.high,loHz:v.loHz,hiHz:v.hiHz,apOn:v.apOn,apHz:v.apHz,apQ:v.apQ}));
+ const nd=s.dynamics===undefined?Array.from({length:4},defaultDynamics):s.dynamics;
+ if(!Array.isArray(nd)||nd.length!==4||!nd.every(validDynamics))throw Error('Setting dynamics preset rusak');
+ const nextDynamics=nd.map(({mode,look,rms,detector})=>({mode,look,rms,detector}));
  if(s.routing===undefined)routes=[legacyRoute(next[0][0]),legacyRoute(next[1][0])];
  else{
   if(!Array.isArray(s.routing)||s.routing.length!==2||!s.routing.every(row=>Array.isArray(row)&&row.length===2&&row.every(x=>x&&typeof x.on==='boolean'&&Number.isFinite(x.db)&&x.db>=-60&&x.db<=0)))throw Error('Matrix routing preset rusak');
   routes=s.routing.map(row=>row.map(x=>({on:x.on,db:x.db})));
  }
  for(let c=0;c<4;c++)cfg[c].splice(0,NP,...next[c]);
- routing=routes;for(let c=0;c<2;c++){const a=routing[c];cfg[c][0]=a[0].on&&!a[1].on?0:a[1].on&&!a[0].on?1:2;}curveCache.clear();
+ phaseSettings=nextPhase;firCache.clear();dynamics=nextDynamics;routing=routes;for(let c=0;c<2;c++){const a=routing[c];cfg[c][0]=a[0].on&&!a[1].on?0:a[1].on&&!a[0].on?1:2;}curveCache.clear();
 }
 function save(n){if(active<0)before=JSON.stringify(snap());sset('q'+n,JSON.stringify(snap()));sset('lastq',n);slot=n;active=n;say('Tersimpan P'+(n+1)+(storageWarning?' (sesi ini; export JSON untuk backup)':''));}
 function load(n){
