@@ -1,6 +1,6 @@
 <!DOCTYPE html>
 <html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>DLMS Mini DSP 2x2 ZURA AUDIO — Build 1.4 • Matrix Mix</title>
+<title>DLMS Mini DSP 2x2 ZURA AUDIO — Build 1.5 • Playlist</title>
 <meta name="theme-color" content="#090c10">
 <meta name="claude:search" content="Simulator DLMS 2x2 di browser. Fader dan LED meter input serta output sampai +12 dB, PEQ 15 band yang bisa digeser di spektrum, EQ 31 band, compressor, routing input, crossover, delay, limiter, dan preset.">
 <style>
@@ -26,10 +26,20 @@ h3{margin:0 0 6px;font-size:11px;text-transform:uppercase;color:#38bdf8}
 .engine-panel{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
 #health{font:11px monospace;color:#9aaabc}
 #sink{max-width:230px}
+#systemPanel summary{cursor:pointer;font-weight:700;color:#94a3b8;padding:3px 0}
+#systemPanel[open] summary{margin-bottom:8px;color:#38bdf8}
+#diagReport{white-space:pre-wrap;overflow-wrap:anywhere;font:11px/1.5 monospace;margin:8px 0 0}
+#file{max-width:100%;min-width:0}
+#playlistPanel[hidden]{display:none}
+.playlist-controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+#trackList{flex:1;min-width:130px;max-width:100%}
+#fileInfo{overflow-wrap:anywhere;margin-top:5px}
+#playlistCount{font-variant-numeric:tabular-nums}
+
 </style><style>.nm{width:100%;min-width:0;text-align:center;font-weight:700;background:transparent;border:1px dashed transparent;border-radius:4px;color:inherit;padding:2px 0}.nm:hover,.nm:focus{border-color:#3b4d6b}</style><link rel="manifest" href="./manifest.webmanifest"></head><body>
 <div class="wrap">
 <header class="row">
- <strong style="color:#38bdf8;font-size:14px">DLMS MINI DSP 2x2 ZURA AUDIO <small style="color:#94a3b8">V1.4 • MATRIX MIX</small></strong>
+ <strong style="color:#38bdf8;font-size:14px">DLMS MINI DSP 2x2 ZURA AUDIO <small style="color:#94a3b8">V1.5 • PLAYLIST</small></strong>
  <div class="row" id="pre"></div>
  <span id="pm" class="mut"></span>
 </header>
@@ -37,16 +47,36 @@ h3{margin:0 0 6px;font-size:11px;text-transform:uppercase;color:#38bdf8}
  <button id="au" class="on">▶ MULAI SUARA</button>
  <select id="kind" aria-label="Sumber sinyal"><option value="pink">Pink noise</option><option value="sine">Nada sinus</option><option value="sweep">Sweep 20 Hz-20 kHz</option><option value="file">File audio</option><option value="tab">YouTube / tab lain (realtime)</option></select>
  <button id="tab" hidden>🔗 HUBUNGKAN TAB</button><button id="force" hidden>Tab sudah saya bisukan, sambungkan</button>
- <input type="file" id="file" accept="audio/*,.mp3,.wav,.wave,.m4a,.aac,.ogg,.oga,.opus,.flac,.webm,.aiff,.aif" aria-label="File audio">
- <span id="fileInfo" class="mut" hidden role="status" style="overflow-wrap:anywhere"></span>
+ <input type="file" id="file" multiple accept="audio/*,.mp3,.wav,.wave,.m4a,.aac,.ogg,.oga,.opus,.flac,.webm,.aiff,.aif" aria-label="Pilih beberapa file audio" title="Pilih satu atau beberapa file audio">
  <label>Sinus <input type="number" id="freq" min="20" max="20000" value="1000" style="width:80px"> Hz</label>
- <span id="audioInfo" class="mut">Audio: belum aktif</span><button id="diag">DIAGNOSTIK DSP</button><span id="msg" class="mut">OUT1 = kiri, OUT2 = kanan. Kecilkan volume perangkat sebelum mulai.</span>
+ <span id="msg" class="mut">OUT1 = kiri, OUT2 = kanan. Kecilkan volume perangkat sebelum mulai.</span>
 </div>
 
 <div class="card engine-panel">
- <span id="engineState" class="engine-state">STOPPED</span><button id="restart">RESET ENGINE</button>
- <label>Output <select id="sink" aria-label="Output audio"><option value="">Default sistem</option></select></label><button id="refreshSink">REFRESH OUTPUT</button><span id="health">Frames 0 • Fault 0 • Reject 0</span>
+ <span id="engineState" class="engine-state">STOPPED</span>
+ <label>Output <select id="sink" aria-label="Output audio"><option value="">Default sistem</option></select></label><button id="refreshSink" title="Muat ulang daftar headset, speaker, sound card dan perangkat audio browser">REFRESH OUTPUT</button>
 </div>
+<div class="card" id="playlistPanel" hidden>
+ <div class="row" style="justify-content:space-between"><h3 style="margin:0">Playlist file lokal</h3><span id="playlistCount" class="mut">0 file</span></div>
+ <div class="playlist-controls" style="margin-top:6px">
+  <button id="prevTrack" aria-label="File sebelumnya" disabled>⏮ PREV</button>
+  <select id="trackList" aria-label="Pilih lagu dalam playlist" disabled><option value="">Belum ada file</option></select>
+  <button id="nextTrack" aria-label="File berikutnya" disabled>NEXT ⏭</button>
+  <label>Repeat <select id="repeatMode" aria-label="Mode pengulangan playlist">
+   <option value="off">OFF (lanjut otomatis)</option><option value="all">ALL</option><option value="one">ONE</option></select></label>
+ </div>
+ <div id="fileInfo" class="mut" role="status" hidden></div>
+ <div class="mut" id="playlistHint">Pilih beberapa file sekaligus (Ctrl / Shift). Lagu diputar sesuai urutan daftar.</div>
+</div>
+<details class="card" id="systemPanel">
+ <summary>System &amp; Diagnostics</summary>
+ <div class="engine-panel">
+  <span id="audioInfo" class="mut">Audio: belum aktif</span>
+  <span id="health">Frames 0 • Fault 0 • Reject 0</span>
+  <button id="diag">DIAGNOSTIK DSP</button><button id="restart">RESET ENGINE</button>
+ </div>
+ <pre id="diagReport" hidden aria-live="polite"></pre>
+</details>
 <div class="card" id="vcard" hidden>
  <h3>Gambar tab sumber (tanpa suara asli)</h3>
  <video id="vid" muted autoplay playsinline style="display:block;width:100%;max-width:720px;max-height:405px;margin:0 auto;background:#000;border-radius:5px"></video>
@@ -342,10 +372,11 @@ function params(){
    gain:v[5]?-g:g,comp:v[C_ON]?{t:v[C_ON+1]-12,slope:1/v[C_ON+2]-1,k:v[C_ON+5],att:Math.exp(-1/(FS*v[C_ON+3]/1000)),rel:Math.exp(-1/(FS*v[C_ON+4]/1000)),mk:v[C_ON+6]}:null,thr:v[74]?lin(v[68]-12):1e9,rel:Math.exp(-1/(FS*v[69]/1000))};})};
 }
 
-/* ---------- audio lifecycle V1.4 ---------- */
-let ctx=null,node=null,core=null,player=null,fileNode=null,selectedFile=null,fileURL=null,fileEpoch=0,running=false,an=[],spec=null,mix=null,outputGate=null;
+/* ---------- audio lifecycle V1.5 ---------- */
+let ctx=null,node=null,core=null,player=null,fileNode=null,selectedFile=null,fileURL=null,loadedFileURL=null,fileEpoch=0,running=false,an=[],spec=null,mix=null,outputGate=null;
 let initPromise=null,runQueue=Promise.resolve(),sendTimer=null,engineMode='Belum aktif',lastBeat=0,stats={frames:0,faults:0,rejected:0},selectedSink='',captureEpoch=0,tabStream=null,tabNode=null,pending=null,captureBusy=false;
 let localRejected=0,sourceRevision=0;
+let playlist=[],trackIndex=-1,playlistFinished=false,repeatMode='off',playlistKey=0;
 const zz=v=>[v,v,v,v],lvl={out:zz(0),gr:zz(1),cr:zz(0),ci:zz(0),co:zz(0)};
 const testMsg=()=>({kind:running?$('kind').value:'silent',rev:sourceRevision,freq:clamp(+$('freq').value||1000,20,20000)});
 function flushSend(){
@@ -424,35 +455,79 @@ async function init(){
 }
 function fileStatus(message){
  const e=$('fileInfo');e.hidden=!selectedFile||$('kind').value!=='file';
- if(selectedFile)e.textContent=selectedFile.name+' • '+(selectedFile.size/1048576).toFixed(1)+' MiB'+(message?' • '+message:'');
+ if(selectedFile)e.textContent=(trackIndex+1)+'/'+playlist.length+' • '+selectedFile.name+' • '+(selectedFile.size/1048576).toFixed(1)+' MiB'+(message?' • '+message:'');
+}
+function updatePlaylistUI(rebuild=false){
+ $('playlistPanel').hidden=$('kind').value!=='file';
+ $('playlistCount').textContent=playlist.length?((trackIndex+1)+' / '+playlist.length+' file'):'0 file';
+ const list=$('trackList');
+ if(rebuild)list.replaceChildren(...(playlist.length?playlist.map((f,i)=>el('option',{value:String(i),textContent:(i+1)+'. '+f.name})): [el('option',{value:'',textContent:'Belum ada file'})]));
+ list.value=trackIndex<0?'':String(trackIndex);list.disabled=!playlist.length;
+ $('prevTrack').disabled=trackIndex<=0&&!(repeatMode==='all'&&playlist.length>1);
+ $('nextTrack').disabled=trackIndex<0||(trackIndex===playlist.length-1&&!(repeatMode==='all'&&playlist.length>1));
+ $('playlistHint').hidden=playlist.length>0;
 }
 function stopFile(){
  fileEpoch++;
- if(player){try{player.pause();}catch(_){}}
+ if(player){player.onended=null;player.onerror=null;player.onloadedmetadata=null;try{player.pause();}catch(_){}}
  if(selectedFile)fileStatus('dijeda');
  if(fileNode){try{fileNode.disconnect();}catch(_){}}
 }
-function releaseFilePlayer(){
- stopFile();const p=player;player=null;fileNode=null;
- if(p){p.onloadedmetadata=null;p.onerror=null;try{p.removeAttribute('src');p.load();}catch(_){}}
+function unloadFile(){
+ stopFile();loadedFileURL=null;
+ if(player){try{player.removeAttribute('src');player.load();}catch(_){}}
+ if(fileURL){URL.revokeObjectURL(fileURL);fileURL=null;}
 }
-function releaseFileURL(){if(fileURL){URL.revokeObjectURL(fileURL);fileURL=null;}}
+function releaseFilePlayer(){
+ unloadFile();player=null;fileNode=null;
+}
+function selectTrack(index,playNow=true){
+ if(!Number.isInteger(index)||index<0||index>=playlist.length)return false;
+ unloadFile();trackIndex=index;selectedFile=playlist[index];playlistFinished=false;sourceRevision++;updatePlaylistUI();
+ flushSend();
+ if(playNow&&running&&$('kind').value==='file')startFile();
+ else fileStatus('siap • klik MULAI SUARA');
+ return true;
+}
+function advanceTrack(direction,automatic=false){
+ if(!playlist.length||trackIndex<0)return false;
+ let next=trackIndex+direction;
+ if(automatic&&repeatMode==='one')next=trackIndex;
+ else if(repeatMode==='all')next=(next+playlist.length)%playlist.length;
+ if(next<0||next>=playlist.length)return false;
+ return selectTrack(next);
+}
+function handleEnded(p,epoch){
+ if(player!==p||!p.ended||epoch!==fileEpoch||!running||$('kind').value!=='file')return;
+ if(advanceTrack(1,true))return;
+ playlistFinished=true;
+ const key=playlistKey,idx=trackIndex;
+ // Stop DSP without a delayed stop interrupting a newly chosen track.
+ setRun(false,null,epoch).then(()=>{if(playlistFinished&&playlistKey===key&&trackIndex===idx){
+  fileStatus('playlist selesai');notice('Playlist selesai. Klik MULAI SUARA untuk memutar dari awal.','ok');
+ }}).catch(e=>notice('Gagal menghentikan engine: '+e.message,'warn'));
+}
 async function startFile(){
  if(!running||!selectedFile||$('kind').value!=='file'||!ctx||!node)return;
  const epoch=++fileEpoch;
  try{
   if(!fileURL)fileURL=URL.createObjectURL(selectedFile);
   if(!player){
-   const p=new Audio();p.preload='metadata';p.loop=true;
-   p.onloadedmetadata=()=>{if(player===p){const t=Number.isFinite(p.duration)?Math.round(p.duration)+' detik':'durasi tidak diketahui';fileStatus(t);}};
-   p.onerror=()=>{if(player===p){fileStatus('Codec/file tidak didukung');if($('kind').value==='file')notice('File audio tidak dapat diputar. Periksa format/codec dan file.','warn');}};
-   p.src=fileURL;const src=ctx.createMediaElementSource(p);player=p;fileNode=src;
+   const p=new Audio();p.preload='metadata';p.loop=false;
+   const src=ctx.createMediaElementSource(p);player=p;fileNode=src;
   }
-  const p=player;fileNode.disconnect();fileNode.connect(node);fileStatus('memuat audio');
+  const p=player,active=()=>player===p&&epoch===fileEpoch&&running&&$('kind').value==='file';
+  p.loop=repeatMode==='one';
+  p.onended=()=>handleEnded(p,epoch);
+  p.onloadedmetadata=()=>{if(active()){const t=Number.isFinite(p.duration)?Math.round(p.duration)+' detik':'durasi tidak diketahui';fileStatus(t);}};
+  p.onerror=()=>{if(active()&&p.error){stopFile();fileStatus('Codec/file tidak didukung');notice('File audio tidak dapat diputar. Pilih NEXT atau file lain.','warn');}};
+  if(loadedFileURL!==fileURL){p.src=fileURL;loadedFileURL=fileURL;p.load();}
+  if(p.ended)p.currentTime=0;
+  fileNode.disconnect();fileNode.connect(node);fileStatus('memuat audio');
   await p.play();
-  if(epoch!==fileEpoch||player!==p||!running||$('kind').value!=='file')return;
+  if(!active())return;
   fileStatus('memutar');notice('File diputar melalui DSP: '+selectedFile.name,'ok');
- }catch(e){if(epoch===fileEpoch){stopFile();fileStatus('gagal memutar');notice('File gagal diputar: '+e.message+' — tekan STOP lalu MULAI atau pilih ulang file.','warn');}}
+ }catch(e){if(epoch===fileEpoch){stopFile();fileStatus('gagal memutar');notice('File gagal diputar: '+e.message+' — tekan STOP lalu MULAI atau pilih file lain.','warn');}}
 }
 const drop=st=>{if(st)for(const t of st.getTracks()){t.onended=null;t.stop();}};
 function releaseTab(){
@@ -498,12 +573,14 @@ $('force').onclick=async()=>{
  try{if(await attach(st,epoch))notice('Tab tersambung. Jika meter IN diam, periksa apakah tab sumber tetap menghasilkan audio.','ok');}
  catch(e){drop(st);if(tabStream===st||pending===st)releaseTab();notice('Gagal: '+e.message,'warn');}
 };
-function setRun(on,expectedCapture=null){
+function setRun(on,expectedCapture=null,expectedFileEpoch=null){
  const task=async()=>{
   if(expectedCapture!==null&&(expectedCapture!==captureEpoch||$('kind').value!=='tab'))return;
+  if(expectedFileEpoch!==null&&(expectedFileEpoch!==fileEpoch||$('kind').value!=='file'))return;
   if(on){
    if(engineMode==='Worklet error')await disposeAudio();
    await init();await ctx.resume();if(ctx.state!=='running')throw Error('AudioContext belum running; klik RESUME AUDIO');
+   if($('kind').value==='file'&&playlistFinished&&playlist.length)selectTrack(0,false);
    if(!running){running=true;lastBeat=performance.now();flushSend();startFile();setOutputGate();}
    else{flushSend();startFile();setOutputGate();}
   }else{
@@ -525,8 +602,8 @@ $('au').onclick=async()=>{
 };
 function sourceChanged(){
  sourceRevision++;
- const t=$('kind').value==='tab';$('tab').hidden=!t;
- if(!t)stopTab();stopFile();flushSend();startFile();
+ const t=$('kind').value==='tab';$('tab').hidden=!t;updatePlaylistUI();
+ if(!t)stopTab();stopFile();if($('kind').value==='file'&&playlistFinished&&playlist.length)selectTrack(0,false);flushSend();startFile();
  if(t)notice('Pilih tab audio melalui HUBUNGKAN TAB.');
  else if($('kind').value==='file'&&!selectedFile)notice('Pilih file audio dulu.');
  else if($('kind').value==='file'){fileStatus(running?'menyiapkan':'siap • klik MULAI SUARA');}
@@ -534,11 +611,15 @@ function sourceChanged(){
 }
 $('kind').onchange=()=>sourceChanged();$('freq').onchange=()=>send();
 $('file').onchange=()=>{
- const f=$('file').files[0];if(!f)return;
- releaseFilePlayer();releaseFileURL();selectedFile=f;
- $('kind').value='file';sourceChanged();
- // Native media element reads the selected Blob progressively; no full-file arrayBuffer/decode.
+ const files=Array.from($('file').files||[]);if(!files.length)return;
+ // Every selection explicitly replaces the local playlist, in picker order.
+ playlist=files;playlistKey++;trackIndex=0;selectedFile=files[0];playlistFinished=false;
+ unloadFile();$('kind').value='file';updatePlaylistUI(true);sourceChanged();
 };
+$('trackList').onchange=()=>{if($('trackList').value!=='')selectTrack(Number($('trackList').value));};
+$('prevTrack').onclick=()=>advanceTrack(-1);
+$('nextTrack').onclick=()=>advanceTrack(1);
+$('repeatMode').onchange=()=>{const mode=$('repeatMode').value;repeatMode=['off','all','one'].includes(mode)?mode:'off';if(player)player.loop=repeatMode==='one';updatePlaylistUI();};
 $('restart').onclick=async()=>{
  $('restart').disabled=true;$('au').disabled=true;
  try{stopTab();await runQueue;if(initPromise)try{await initPromise;}catch(_){}await disposeAudio();notice('Engine di-reset. Pilih sumber dan klik MULAI SUARA.','ok');}
@@ -566,7 +647,7 @@ $('sink').onchange=async()=>{
 if(navigator.mediaDevices?.addEventListener)navigator.mediaDevices.addEventListener('devicechange',()=>notice('Perangkat audio berubah. Periksa output sistem atau refresh daftar perangkat.','warn'));
 setInterval(updateAudioInfo,500);
 window.addEventListener('pageshow',e=>{if(e.persisted)disposeAudio();});
-window.addEventListener('pagehide',()=>{running=false;setOutputGate(true);releaseFilePlayer();releaseFileURL();stopTab();if(ctx&&ctx.state!=='closed')ctx.close().catch(()=>{});ctx=null;node=null;initPromise=null;});
+window.addEventListener('pagehide',()=>{running=false;setOutputGate(true);releaseFilePlayer();stopTab();if(ctx&&ctx.state!=='closed')ctx.close().catch(()=>{});ctx=null;node=null;initPromise=null;});
 
 /* ---------- diagnostik DSP V1.4 ---------- */
 function dspDiagnostics(){
@@ -592,14 +673,14 @@ function dspDiagnostics(){
  if(stats.faults)issues.push('DSP mendeteksi '+stats.faults+' sampel/state abnormal; output abnormal ditahan. Reset engine dan evaluasi filter.');
  if(stats.rejected)issues.push('DSP menolak '+stats.rejected+' paket parameter tidak valid.');
  if(!validDspPacket(params(),FS))issues.push('Paket parameter DSP tidak valid.');
- notes.push('Kontrak DSP browser: '+NP+' parameter dasar + matrix 2×2. Firmware V1.4: 118 dasar + 4 parameter routing per kanal; 48000 Hz.');
+ notes.push('Kontrak DSP browser: '+NP+' parameter dasar + matrix 2×2. Firmware paket (basis V1.4): 118 dasar + 4 parameter routing per kanal; 48000 Hz.');
  notes.push('Limiter: peak limiter tanpa look-ahead; bukan proteksi true-peak.');
  notes.push('Diagnostik memeriksa parameter, koefisien dan heartbeat; bukan SPL, kualitas audio fisik, CPU hardware, atau verifikasi headset.');
  const report=(issues.length?'PERLU DIPERIKSA:\n• '+[...new Set(issues)].join('\n• '):'LULUS pemeriksaan parameter dan stabilitas koefisien.')+'\n\n'+notes.join('\n');
- $('msg').textContent=report.replace(/\n/g,' | ');$('msg').style.whiteSpace='pre-wrap';$('msg').style.color=issues.length?'#f59e0b':'#4ade80';
+ $('diagReport').hidden=false;$('diagReport').textContent=report;$('diagReport').style.color=issues.length?'#f59e0b':'#4ade80';
  return {ok:!issues.length,issues,notes};
 }
-$('diag').onclick=()=>{const r=dspDiagnostics();alert((r.ok?'DIAGNOSTIK DSP: LULUS':'DIAGNOSTIK DSP: PERLU PEMERIKSAAN')+'\n\n'+(r.issues.length?r.issues.join('\n'):'Tidak ditemukan masalah parameter/koefisien.')+'\n\n'+r.notes.join('\n'));};
+$('diag').onclick=()=>dspDiagnostics();
 /* ---------- strip input/output ---------- */
 const pos=db=>clamp((db+60)/72,0,1)*100;
 const strips=['IN 1','IN 2','OUT 1','OUT 2'].map((name,i)=>{
@@ -1006,6 +1087,6 @@ function start(s){
  else{const l=sget('lastq');if(l!==null&&l!==''&&used(+l)){slot=+l;load(slot);}}
  loadNames();drawPre();render();send();draw();requestAnimationFrame(meters);setInterval(draw,500);
 }
-start();
+start();updatePlaylistUI(true);
 if(location.protocol!=='file:'&&'serviceWorker' in navigator&&document.querySelector('link[rel=manifest]'))navigator.serviceWorker.register('./sw.js').catch(e=>console.warn('PWA SW:',e.message));
 </script></body></html>
