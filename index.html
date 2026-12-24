@@ -1,6 +1,6 @@
 <!DOCTYPE html>
 <html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>DLMS Mini DSP 2x2 ZURA AUDIO — Build 1.5 • Playlist</title>
+<title>DLMS Mini DSP 2x2 ZURA AUDIO — Build 1.6 • Precision DSP</title>
 <meta name="theme-color" content="#090c10">
 <meta name="claude:search" content="Simulator DLMS 2x2 di browser. Fader dan LED meter input serta output sampai +12 dB, PEQ 15 band yang bisa digeser di spektrum, EQ 31 band, compressor, routing input, crossover, delay, limiter, dan preset.">
 <style>
@@ -39,7 +39,7 @@ h3{margin:0 0 6px;font-size:11px;text-transform:uppercase;color:#38bdf8}
 </style><style>.nm{width:100%;min-width:0;text-align:center;font-weight:700;background:transparent;border:1px dashed transparent;border-radius:4px;color:inherit;padding:2px 0}.nm:hover,.nm:focus{border-color:#3b4d6b}</style><link rel="manifest" href="./manifest.webmanifest"></head><body>
 <div class="wrap">
 <header class="row">
- <strong style="color:#38bdf8;font-size:14px">DLMS MINI DSP 2x2 ZURA AUDIO <small style="color:#94a3b8">V1.5 • PLAYLIST</small></strong>
+ <strong style="color:#38bdf8;font-size:14px">DLMS MINI DSP 2x2 ZURA AUDIO <small style="color:#94a3b8">V1.6 • PRECISION DSP</small></strong>
  <div class="row" id="pre"></div>
  <span id="pm" class="mut"></span>
 </header>
@@ -75,6 +75,14 @@ h3{margin:0 0 6px;font-size:11px;text-transform:uppercase;color:#38bdf8}
   <span id="health">Frames 0 • Fault 0 • Reject 0</span>
   <button id="diag">DIAGNOSTIK DSP</button><button id="restart">RESET ENGINE</button>
  </div>
+ <div class="row" style="margin-top:8px">
+  <label>Sample rate <select id="rateRequest" aria-label="Sample rate DSP"><option value="48000" selected>48 kHz (default)</option><option value="44100">44,1 kHz</option><option value="96000">96 kHz (eksperimental)</option><option value="0">Default perangkat</option></select></label>
+  <label>Fallback buffer <select id="fallbackSize" aria-label="Buffer fallback"><option value="2048" selected>2048 • balanced</option><option value="1024">1024 • low latency</option><option value="4096">4096 • safe</option></select></label>
+  <label>FFT <select id="fftSize" aria-label="Resolusi FFT"><option value="8192" selected>8192</option><option value="16384">16384</option><option value="32768">32768</option></select></label>
+ </div>
+ <div class="mut">Sample rate/buffer diterapkan setelah RESET ENGINE. FFT hanya memengaruhi analisis, bukan suara. 96 kHz memerlukan CPU lebih besar; ESP32 tetap 48 kHz.</div>
+ <div id="latencyDetail" class="mut" style="margin-top:5px">Blok DSP: belum aktif • Latensi perangkat: belum diketahui</div>
+ <div id="clipDetail" class="mut">Output hard clip: 0 sampel</div>
  <pre id="diagReport" hidden aria-live="polite"></pre>
 </details>
 <div class="card" id="vcard" hidden>
@@ -177,7 +185,7 @@ const weights=d=>d.mix||[d.src===0?1:d.src===1?0:.5,d.src===1?1:d.src===0?0:.5];
 function validDspPacket(p,fs){
  if(!p||!Array.isArray(p.ch)||p.ch.length!==4)return false;
  return p.ch.every((d,c)=>{
-  if(!d||!Number.isInteger(d.src)||d.src<0||d.src>2||!Number.isInteger(d.dly)||d.dly<0||d.dly>=Math.round(fs*(c<2?.15:.05))||
+  if(!d||!Number.isInteger(d.src)||d.src<0||d.src>2||!Number.isFinite(d.dly)||d.dly<0||d.dly>fs*(c<2?.15:.05)+1e-8||
    !Number.isFinite(d.gain)||Math.abs(d.gain)>4||!Number.isFinite(d.thr)||d.thr<=0||!Number.isFinite(d.rel)||d.rel<0||d.rel>1||
    (d.mix!==undefined&&(!Array.isArray(d.mix)||d.mix.length!==2||!d.mix.every(x=>Number.isFinite(x)&&x>=0&&x<=1)))||
    !Array.isArray(d.f)||d.f.length>54)return false;
@@ -191,15 +199,28 @@ function validDspPacket(p,fs){
   return !k||(['t','slope','k','att','rel','mk'].every(x=>Number.isFinite(k[x]))&&k.k>=0&&k.att>=0&&k.att<=1&&k.rel>=0&&k.rel<=1&&k.slope>=-1&&k.slope<=0);
  });
 }
+// Four-point Lagrange tap. Exact for integer delay, cubic interpolation otherwise.
+function delayTap(d){
+ const n=Math.floor(d),f=d-n;
+ if(f<1e-10)return {n,exact:true,w:null};
+ if(n===0)return {n:0,exact:false,w:[-(f-1)*(f-2)*(f-3)/6,f*(f-2)*(f-3)/2,-f*(f-1)*(f-3)/2,f*(f-1)*(f-2)/6]};
+ return {n:n-1,exact:false,w:[-f*(f-1)*(f-2)/6,(f+1)*(f-1)*(f-2)/2,-(f+1)*f*(f-2)/2,(f+1)*f*(f-1)/6]};
+}
+function readTap(line,wp,t){
+ const len=line.length;let p=wp-t.n;if(p<0)p+=len;
+ if(t.exact)return line[p];
+ const p1=p===0?len-1:p-1,p2=p1===0?len-1:p1-1,p3=p2===0?len-1:p2-1,w=t.w;
+ return w[0]*line[p]+w[1]*line[p1]+w[2]*line[p2]+w[3]*line[p3];
+}
 class DlmsCore{
  constructor(fs){
-  this.fs=fs;this.p=null;this.wp=0;this.n=Math.round(fs/5);this.frames=0;this.faults=0;this.rejected=0;
+  this.fs=fs;this.p=null;this.wp=0;this.n=Math.ceil(fs*.15)+4;this.frames=0;this.faults=0;this.rejected=0;this.clips=0;this.block=0;
   this.smooth=1-Math.exp(-1/(fs*.01));this.ramp=Math.max(1,Math.round(fs*.012));this.delayRamp=Math.max(1,Math.round(fs*.02));
-  this.ch=Array.from({length:4},()=>({slots:Array.from({length:54},()=>({q:IDENTITY.slice(),to:IDENTITY.slice(),step:[0,0,0,0,0],left:0,on:false,z1:0,z2:0})),active:[],g:1,cr:0,gain:0,env:0,line:new Float32Array(this.n),dly:0,oldDly:0,nextDly:0,dlyLeft:0,pendingDly:null,rL:0,rR:0}));
+  this.ch=Array.from({length:4},()=>({slots:Array.from({length:54},()=>({q:IDENTITY.slice(),to:IDENTITY.slice(),step:[0,0,0,0,0],left:0,on:false,remove:false,z1:0,z2:0})),active:[],g:1,cr:0,gain:0,env:0,line:new Float64Array(this.n),dly:0,oldDly:0,nextDly:0,tap:delayTap(0),oldTap:delayTap(0),nextTap:delayTap(0),dlyLeft:0,pendingDly:null,rL:0,rR:0,targetL:0,targetR:0}));
   this.dec=Math.exp(-1/(fs*.02));this.phase=0;this.t=0;this.pink=[[0,0,0],[0,0,0]];this.test={kind:'silent',freq:1000,rev:0};
   this.reset();
  }
- reset(){const z=v=>[v,v,v,v];this.m={out:z(0),gr:z(1),cr:z(0),ci:z(0),co:z(0),frames:this.frames,faults:this.faults,rejected:this.rejected};}
+ reset(){const z=v=>[v,v,v,v];this.m={out:z(0),gr:z(1),cr:z(0),ci:z(0),co:z(0),frames:this.frames,faults:this.faults,rejected:this.rejected,clips:this.clips,block:this.block};}
  clearSignal(){
   this.wp=0;this.phase=0;this.t=0;this.pink.forEach(x=>x.fill(0));
   for(const s of this.ch){s.line.fill(0);s.g=1;s.cr=0;s.gain=0;s.env=0;s.slots.forEach(q=>{q.z1=q.z2=0;});}
@@ -212,19 +233,19 @@ class DlmsCore{
  configure(p){
   if(!validDspPacket(p,this.fs)){this.rejected++;return false;}
   for(let c=0;c<4;c++){
-   const s=this.ch[c],d=p.ch[c],desired=new Map(d.f);
+   const s=this.ch[c],d=p.ch[c],desired=new Map(d.f);[s.targetL,s.targetR]=weights(d);
    for(let slot=0;slot<54;slot++){
     const q=s.slots[slot],target=desired.get(slot)||IDENTITY;
     if(q.to.some((v,i)=>v!==target[i])){
      q.to=target.slice();q.left=this.ramp;
      for(let j=0;j<5;j++)q.step[j]=(q.to[j]-q.q[j])/q.left;
     }
-    if(desired.has(slot))q.on=true;
+    q.remove=!desired.has(slot);if(!q.remove)q.on=true;
     else if(!q.left){q.on=false;q.z1=q.z2=0;}
    }
    // Include disappearing filters only while they transition back to identity.
    s.active=s.slots.filter(q=>q.on||q.left);
-   if(!this.p){s.dly=s.oldDly=s.nextDly=d.dly;s.dlyLeft=0;[s.rL,s.rR]=weights(d);
+   if(!this.p){s.dly=s.oldDly=s.nextDly=d.dly;s.dlyLeft=0;s.tap=s.oldTap=s.nextTap=delayTap(d.dly);s.rL=s.targetL;s.rR=s.targetR;
     for(const [i,target] of d.f){const q=s.slots[i];q.q=target.slice();q.to=target.slice();q.left=0;}
    }else if(d.dly!==s.nextDly){
     if(s.dlyLeft)s.pendingDly=d.dly;
@@ -233,22 +254,22 @@ class DlmsCore{
   }
   this.p=p;return true;
  }
- beginDelay(s,n){s.oldDly=s.dly;s.nextDly=n;s.dlyLeft=this.delayRamp;s.pendingDly=null;}
+ beginDelay(s,n){s.oldDly=s.dly;s.nextDly=n;s.oldTap=s.tap;s.nextTap=delayTap(n);s.dlyLeft=this.delayRamp;s.pendingDly=null;}
  chain(c,x){
   const d=this.p.ch[c],s=this.ch[c],m=this.m;
   if(!Number.isFinite(x)){x=0;this.faults++;}
   for(let j=0;j<s.active.length;j++){
    const z=s.active[j];
    if(!z.on&&!z.left)continue;
-   if(z.left){for(let k=0;k<5;k++)z.q[k]+=z.step[k];if(!--z.left){for(let k=0;k<5;k++)z.q[k]=z.to[k];if(z.to.every((v,i)=>v===IDENTITY[i])){z.on=false;z.z1=z.z2=0;continue;}}}
+   if(z.left){for(let k=0;k<5;k++)z.q[k]+=z.step[k];if(!--z.left){for(let k=0;k<5;k++)z.q[k]=z.to[k];if(z.remove){z.on=false;z.z1=z.z2=0;continue;}}}
    const q=z.q,y=q[0]*x+z.z1;z.z1=q[1]*x-q[3]*y+z.z2;z.z2=q[2]*x-q[4]*y;
    if(!Number.isFinite(y)||!Number.isFinite(z.z1)||!Number.isFinite(z.z2)||Math.abs(y)>1e6||Math.abs(z.z1)>1e7||Math.abs(z.z2)>1e7){z.z1=z.z2=0;this.faults++;x=0;}else x=y;
   }
   s.line[this.wp]=x;s.gain+=(d.gain-s.gain)*this.smooth;
   if(s.dlyLeft){
-   const a=1-s.dlyLeft/this.delayRamp,old=s.line[(this.wp-s.oldDly+this.n)%this.n],next=s.line[(this.wp-s.nextDly+this.n)%this.n];x=(old+(next-old)*a)*s.gain;
-   if(!--s.dlyLeft){s.dly=s.nextDly;if(s.pendingDly!==null&&s.pendingDly!==s.dly)this.beginDelay(s,s.pendingDly);}
-  }else x=s.line[(this.wp-s.dly+this.n)%this.n]*s.gain;
+   const a=1-s.dlyLeft/this.delayRamp,old=readTap(s.line,this.wp,s.oldTap),next=readTap(s.line,this.wp,s.nextTap);x=(old+(next-old)*a)*s.gain;
+   if(!--s.dlyLeft){s.dly=s.nextDly;s.tap=s.nextTap;if(s.pendingDly!==null&&s.pendingDly!==s.dly)this.beginDelay(s,s.pendingDly);}
+  }else x=readTap(s.line,this.wp,s.tap)*s.gain;
   const k=d.comp,ci=Math.abs(x);if(ci>m.ci[c])m.ci[c]=ci;
   if(k){
    s.env=Math.max(ci,s.env*this.dec);
@@ -264,26 +285,29 @@ class DlmsCore{
   s.g=gt<s.g?gt:gt+(s.g-gt)*d.rel;
   x*=s.g;if(s.g<m.gr[c])m.gr[c]=s.g;
   const am=Math.abs(x);if(am>m.out[c])m.out[c]=am;
+  if(c>=2)return x; // float headroom: do not hard clip before routing
+  if(am>1)this.clips++;
   return Math.max(-1,Math.min(1,x));
  }
  noise(c){const w=Math.random()*2-1,p=this.pink[c];p[0]=.99765*p[0]+w*.099046;p[1]=.963*p[1]+w*.2965164;p[2]=.57*p[2]+w*1.0526913;return(p[0]+p[1]+p[2]+w*.1848)*.06;}
  process(iL,iR,o){
   if(!o||o.length<4||!o[0])return;
   const p=this.p,k=this.test.kind,n=o[0].length;
-  this.frames+=n;
+  this.frames+=n;this.block=n;
   if(!p||k==='silent'){for(const q of o)q.fill(0);return;}
-  const routes=[weights(p.ch[0]),weights(p.ch[1])];
   for(let i=0;i<n;i++){
    let a=0,b=0;
    if(k==='file'||k==='tab'){a=iL?iL[i]:0;b=iR?iR[i]:a;}
    else if(k==='pink'){a=this.noise(0);b=this.noise(1);}
    else{let f=this.test.freq;if(k==='sweep'){f=20*Math.pow(1000,this.t/10);this.t=(this.t+1/this.fs)%10;}this.phase=(this.phase+2*Math.PI*f/this.fs)%(2*Math.PI);a=b=.25*Math.sin(this.phase);}
    const l=this.chain(2,a),r=this.chain(3,b);o[2][i]=l;o[3][i]=r;
-   for(let c=0;c<2;c++){const s=this.ch[c],w=routes[c];s.rL+=(w[0]-s.rL)*this.smooth;s.rR+=(w[1]-s.rR)*this.smooth;o[c][i]=this.chain(c,s.rL*l+s.rR*r);}
-   this.wp=(this.wp+1)%this.n;
+   for(let c=0;c<2;c++){const s=this.ch[c];s.rL+=(s.targetL-s.rL)*this.smooth;s.rR+=(s.targetR-s.rR)*this.smooth;o[c][i]=this.chain(c,s.rL*l+s.rR*r);}
+   if(++this.wp>=this.n)this.wp=0;
   }
+  // Remove completed bypassed slots in place outside sample loop.
+  for(const s of this.ch){let n=0;for(const z of s.active)if(z.on||z.left)s.active[n++]=z;s.active.length=n;}
  }
- report(){this.m.frames=this.frames;this.m.faults=this.faults;this.m.rejected=this.rejected;return this.m;}
+ report(){this.m.frames=this.frames;this.m.faults=this.faults;this.m.rejected=this.rejected;this.m.clips=this.clips;this.m.block=this.block;return this.m;}
 }
 if(typeof registerProcessor==='function'){
  registerProcessor('dlms',class extends AudioWorkletProcessor{
@@ -309,8 +333,8 @@ const li=(n,mn,mx,st,def,u)=>PD.push({n,k:2,mn,mx,st,def,u});
 const SLP=['12dB','24dB','48dB'],TYP=['BW','LR','BESSEL'],OO=['OFF','ON'];
 en('Sumber',['IN1','IN2','IN1+2'],0);fr('HPF Frek',20);en('HPF Slope',SLP,1);fr('LPF Frek',20000);en('LPF Slope',SLP,1);en('Polaritas',['Normal','Invert'],0);
 [25,40,63,100,160,250,400,630,1000,1600,2500,4000,6300,10000,16000].forEach((f,i)=>{const e='E'+(i+1);
- en(e+' Tipe',['PEAK','LSHELF','HSHELF'],0);fr(e+' Freq',f);li(e+' Gain',-15,15,.5,0,'dB');li(e+' Q',.3,10,.01,1,'');});
-li('Delay',0,150,.1,0,'ms');li('Gain',-60,12,.5,0,'dB');li('Lim Thr',-30,12,.5,12,'dB');li('Lim Rel',10,1000,10,100,'ms');
+ en(e+' Tipe',['PEAK','LSHELF','HSHELF'],0);fr(e+' Freq',f);li(e+' Gain',-15,15,.1,0,'dB');li(e+' Q',.3,10,.01,1,'');});
+li('Delay',0,150,.01,0,'ms');li('Gain',-60,12,.1,0,'dB');li('Lim Thr',-30,12,.1,12,'dB');li('Lim Rel',10,1000,10,100,'ms');
 en('HPF Tipe',TYP,1);en('LPF Tipe',TYP,1);en('Delay On',OO,1);en('Gain On',OO,1);en('Lim On',OO,1);
 const GF=[20,25,31.5,40,50,63,80,100,125,160,200,250,315,400,500,630,800,1000,1250,1600,2000,2500,3150,4000,5000,6300,8000,10000,12500,16000,20000];
 const hz=f=>f>=1000?f/1000+'k':''+f;
@@ -318,8 +342,8 @@ const hz=f=>f>=1000?f/1000+'k':''+f;
 const MUTE=PD.length;en('Mute',OO,0);
 const PEQ_ON=PD.length;en('PEQ On',OO,1);
 const G_ON=PD.length;en('EQ31 On',OO,1);
-const G0=PD.length;GF.forEach(f=>li('G '+hz(f),-24,24,.5,0,'dB'));
-const C_ON=PD.length;en('Cmp On',OO,0);li('Cmp Thr',-48,12,.5,0,'dB');li('Cmp Ratio',1,20,.1,4,':1');li('Cmp Att',.1,200,.1,10,'ms');li('Cmp Rel',10,2000,10,150,'ms');li('Cmp Knee',0,12,.5,6,'dB');li('Cmp Gain',0,24,.5,0,'dB');
+const G0=PD.length;GF.forEach(f=>li('G '+hz(f),-24,24,.1,0,'dB'));
+const C_ON=PD.length;en('Cmp On',OO,0);li('Cmp Thr',-48,12,.1,0,'dB');li('Cmp Ratio',1,20,.1,4,':1');li('Cmp Att',.1,200,.1,10,'ms');li('Cmp Rel',10,2000,10,150,'ms');li('Cmp Knee',0,12,.1,6,'dB');li('Cmp Gain',0,24,.1,0,'dB');
 const HPF_ON=PD.length;en('HPF On',OO,0);const LPF_ON=PD.length;en('LPF On',OO,0);
 const NP=PD.length;
 const cfg=[0,1,2,3].map(c=>PD.map((d,i)=>i===0?c%2:d.def));
@@ -333,15 +357,19 @@ function setRoute(c,i,on,db){
 function routePreset(mode){for(let c=0;c<2;c++){const src=mode==='mono'?2:mode==='swap'?1-c:c;routing[c]=legacyRoute(src);cfg[c][0]=src;}}
 const DEF=['OUT 1','OUT 2','IN 1','IN 2'],NM=DEF.slice(),ORD=[2,3,0,1];
 let ch=0,band=0,tab=0,FS=48000;
-const fix=(p,v)=>{const d=PD[p];if(!Number.isFinite(v))v=d.def;v=clamp(v,d.mn,d.mx);return d.k===0?Math.round(v):d.k===1?Math.round(v):d.mn===.3?Math.round(v*100)/100:Math.round(v*10)/10;};
+const fix=(p,v)=>{const d=PD[p];if(!Number.isFinite(v))v=d.def;v=clamp(v,d.mn,d.mx);return d.k<2?Math.round(v):clamp(Number((Math.round(v/d.st)*d.st).toFixed(4)),d.mn,d.mx);};
 
 /* ---------- koefisien ---------- */
-const XO=[
- [[[.70711,1]],[[.5412,1],[1.30656,1]],[[.5098,1],[.60134,1],[.89998,1],[2.56292,1]]],
- [[[.5,1]],[[.70711,1],[.70711,1]],[[.5412,1],[1.30656,1],[.5412,1],[1.30656,1]]],
- [[[.57735,1.272]],[[.5219,1.4302],[.8055,1.6034]],[[.506,1.7796],[.5596,1.83],[.7109,1.9532],[1.2258,2.1887]]]];
+// Analog prototype SOS: Butterworth, Linkwitz-Riley (two matched Butterworth),
+ // Bessel magnitude normalized (-3 dB). Bilinear mapping in the warped domain.
+const XO=[[[[0.7071067811865475,1.0]],[[0.541196100146197,1.0],[1.3065629648763764,1.0]],[[0.5097955791041592,1.0],[0.6013448869350453,1.0],[0.8999762231364156,1.0],[2.5629154477415055,1.0]]],[[[0.5,1]],[[0.7071067811865475,1.0],[0.7071067811865475,1.0]],[[0.541196100146197,1.0],[1.3065629648763764,1.0],[0.541196100146197,1.0],[1.3065629648763764,1.0]]],[[[0.5773502691896257,1.2720196495140679]],[[0.5219345816689802,1.4301715599939884],[0.8055382818416656,1.6033575162169704]],[[0.50599106939747,1.778465911774659],[0.559609164795791,1.832092601198593],[0.7108520744416981,1.9531957590220754],[1.2256694254081704,2.1887262305274513]]]];
+const effectiveFreq=f=>clamp(f,1,.49*FS);
+function sectionFreq(f,m,hp){
+ const warped=Math.tan(Math.PI*effectiveFreq(f)/FS)*(hp?1/m:m);
+ return Math.atan(warped)*FS/Math.PI;
+}
 function design(type,f,g,Q){
- const A=Math.pow(10,g/40),sA=Math.sqrt(A),w=2*Math.PI*Math.min(f,.45*FS)/FS,c=Math.cos(w),al=Math.sin(w)/(2*Q);
+ const A=Math.pow(10,g/40),sA=Math.sqrt(A),w=2*Math.PI*clamp(f,1e-6,.499999*FS)/FS,c=Math.cos(w),al=Math.sin(w)/(2*Q);
  let b0,b1,b2,a0,a1,a2;
  if(type==='lp'){b0=(1-c)/2;b1=1-c;b2=b0;a0=1+al;a1=-2*c;a2=1-al;}
  else if(type==='hp'){b0=(1+c)/2;b1=-(1+c);b2=b0;a0=1+al;a1=-2*c;a2=1-al;}
@@ -350,32 +378,32 @@ function design(type,f,g,Q){
  else{a0=(A+1)-(A-1)*c+2*sA*al;b0=A*((A+1)+(A-1)*c+2*sA*al);b1=-2*A*((A-1)+(A+1)*c);b2=A*((A+1)+(A-1)*c-2*sA*al);a1=2*((A-1)-(A+1)*c);a2=(A+1)-(A-1)*c-2*sA*al;}
  return [b0/a0,b1/a0,b2/a0,a1/a0,a2/a0];
 }
-const hpAct=v=>!!v[HPF_ON]&&v[1]>20,lpAct=v=>!!v[LPF_ON]&&v[3]<19999;
+const hpAct=v=>!!v[HPF_ON],lpAct=v=>!!v[LPF_ON];
 const setF=(c,p,v)=>{cfg[c][p]=fix(p,v);if(p===0&&c<2)routing[c]=legacyRoute(cfg[c][0]);if(p===66)cfg[c][p]=Math.min(cfg[c][p],c<2?150:50); // batas buffer: OUT 150 ms, IN 50 ms
  if(p>=G0&&p<G0+31)cfg[c][p]=clamp(cfg[c][p],-24,24);}; // gain EQ 31 mengikuti rentang // ubah frekuensi = filter aktif
 function toggleX(c,hp){const v=cfg[c],on=hp?HPF_ON:LPF_ON,f=hp?1:3;
- if(v[on])v[on]=0;else{v[on]=1;if(hp?v[f]<=20:v[f]>=19999)v[f]=100;}changed();render();}
+ v[on]=v[on]?0:1;changed();render();}
 const lin=db=>Math.pow(10,db/20);
 function filters(v){
  const f=[];
- const xo=(freq,sl,tp,kind,base)=>XO[tp][sl].forEach(([q,m],i)=>f.push([base+i,design(kind,kind==='hp'?freq/m:freq*m,0,q)]));
+ const xo=(freq,sl,tp,kind,base)=>XO[tp][sl].forEach(([q,m],i)=>f.push([base+i,design(kind,sectionFreq(freq,m,kind==='hp'),0,q)]));
  if(hpAct(v))xo(v[1],v[2],v[70],'hp',0);
  if(lpAct(v))xo(v[3],v[4],v[71],'lp',4);
- for(let b=0;v[PEQ_ON]&&b<15;b++){const o=6+b*4;if(Math.abs(v[o+2])>=.05)f.push([8+b,design(v[o],v[o+1],v[o+2],v[o+3])]);}
- if(v[G_ON])GF.forEach((fq,i)=>{if(Math.abs(v[G0+i])>=.05)f.push([23+i,design(0,fq,v[G0+i],4.32)]);});
+ for(let b=0;v[PEQ_ON]&&b<15;b++){const o=6+b*4;if(Math.abs(v[o+2])>=.05)f.push([8+b,design(v[o],effectiveFreq(v[o+1]),v[o+2],v[o+3])]);}
+ if(v[G_ON])GF.forEach((fq,i)=>{if(Math.abs(v[G0+i])>=.05)f.push([23+i,design(0,effectiveFreq(fq),v[G0+i],4.32)]);});
  return f;
 }
 function params(){
  return {ch:cfg.map((v,c)=>{
   let g=v[67]<=-60?0:lin(v[67]);if(!v[73])g=1;if(v[MUTE])g=0;
-  return {src:v[0],...(c<2?{mix:routing[c].map(x=>x.on?lin(x.db):0)}:{}),f:filters(v),dly:v[72]?clamp(Math.round(v[66]*FS/1000),0,Math.round((c<2?150:50)*FS/1000)-1):0,
+  return {src:v[0],...(c<2?{mix:routing[c].map(x=>x.on?lin(x.db):0)}:{}),f:filters(v),dly:v[72]?clamp(v[66]*FS/1000,0,(c<2?150:50)*FS/1000):0,
    gain:v[5]?-g:g,comp:v[C_ON]?{t:v[C_ON+1]-12,slope:1/v[C_ON+2]-1,k:v[C_ON+5],att:Math.exp(-1/(FS*v[C_ON+3]/1000)),rel:Math.exp(-1/(FS*v[C_ON+4]/1000)),mk:v[C_ON+6]}:null,thr:v[74]?lin(v[68]-12):1e9,rel:Math.exp(-1/(FS*v[69]/1000))};})};
 }
 
-/* ---------- audio lifecycle V1.5 ---------- */
+/* ---------- audio lifecycle V1.6 ---------- */
 let ctx=null,node=null,core=null,player=null,fileNode=null,selectedFile=null,fileURL=null,loadedFileURL=null,fileEpoch=0,running=false,an=[],spec=null,mix=null,outputGate=null;
-let initPromise=null,runQueue=Promise.resolve(),sendTimer=null,engineMode='Belum aktif',lastBeat=0,stats={frames:0,faults:0,rejected:0},selectedSink='',captureEpoch=0,tabStream=null,tabNode=null,pending=null,captureBusy=false;
-let localRejected=0,sourceRevision=0;
+let initPromise=null,runQueue=Promise.resolve(),sendTimer=null,engineMode='Belum aktif',lastBeat=0,stats={frames:0,faults:0,rejected:0,clips:0,block:0},selectedSink='',captureEpoch=0,tabStream=null,tabNode=null,pending=null,captureBusy=false;
+let localRejected=0,sourceRevision=0,requestedRate=48000,fallbackFrames=2048,fftFrames=8192;
 let playlist=[],trackIndex=-1,playlistFinished=false,repeatMode='off',playlistKey=0;
 const zz=v=>[v,v,v,v],lvl={out:zz(0),gr:zz(1),cr:zz(0),ci:zz(0),co:zz(0)};
 const testMsg=()=>({kind:running?$('kind').value:'silent',rev:sourceRevision,freq:clamp(+$('freq').value||1000,20,20000)});
@@ -391,7 +419,7 @@ function flushSend(){
 function send(){if(node&&sendTimer===null)sendTimer=setTimeout(flushSend,20);}
 function take(m){
  if(!m||!Array.isArray(m.out))return;
- lastBeat=performance.now();stats={frames:m.frames||0,faults:m.faults||0,rejected:(m.rejected||0)+localRejected};
+ lastBeat=performance.now();stats={frames:m.frames||0,faults:m.faults||0,rejected:(m.rejected||0)+localRejected,clips:m.clips||0,block:m.block||0};
  for(let c=0;c<4;c++){
   for(const k of ['out','ci','co'])if(Number.isFinite(m[k]?.[c]))lvl[k][c]=Math.max(lvl[k][c],m[k][c]);
   for(const k of ['gr','cr'])if(Number.isFinite(m[k]?.[c]))lvl[k][c]=Math.min(lvl[k][c],m[k][c]);
@@ -405,13 +433,17 @@ function setOutputGate(instant=false){
 }
 function clearMeters(){for(const k of ['out','ci','co','cr'])lvl[k]=zz(0);lvl.gr=zz(1);}
 function updateAudioInfo(){
- const st=ctx?.state||'off',lag=ctx?.baseLatency;
+ const st=ctx?.state||'off',lag=ctx?.baseLatency,outLag=ctx?.outputLatency;
  $('audioInfo').textContent=ctx?FS+' Hz • '+(Number.isFinite(lag)?Math.round(lag*1000)+' ms base':'latensi n/a')+' • '+engineMode:'Audio: belum aktif';
  $('audioInfo').style.color=ctx&&FS===48000?'#4ade80':ctx?'#fbbf24':'';
  const stale=running&&st==='running'&&!document.hidden&&lastBeat>0&&performance.now()-lastBeat>1800;
  const state=running?(st==='running'?(stale?'METER TERHENTI':'RUNNING'):'PAUSED / RESUME'): 'STOPPED';
  $('engineState').textContent=state;$('engineState').className='engine-state '+(stale||running&&st!=='running'?'warn':running?'live':'');
  $('health').textContent='Frames '+stats.frames.toLocaleString('id-ID')+' • Fault '+stats.faults+' • Reject '+stats.rejected;
+ const ms=t=>Number.isFinite(t)?(t*1000).toFixed(2)+' ms':'n/a';
+ $('latencyDetail').textContent='Blok DSP: '+(stats.block?stats.block+' sampel / '+ms(stats.block/FS):'n/a')+' • Base: '+ms(lag)+' • Output browser: '+ms(outLag)+' • FFT: '+fftFrames+' / '+(FS/fftFrames).toFixed(2)+' Hz per bin';
+ $('clipDetail').textContent='Output hard clip: '+stats.clips.toLocaleString('id-ID')+' sampel (kumulatif sejak reset; bukan true peak).';
+ $('clipDetail').style.color=stats.clips?'#fbbf24':'';
  if(stale)$('health').style.color='#fbbf24';else $('health').style.color='';
  $('au').textContent=running&&st!=='running'?'▶ RESUME AUDIO':running?'■ STOP SUARA':'▶ MULAI SUARA';
 }
@@ -420,15 +452,15 @@ async function disposeAudio(){
  const old=ctx;ctx=null;node=null;core=null;outputGate=null;mix=null;an=[];spec=null;initPromise=null;
  if(sendTimer!==null){clearTimeout(sendTimer);sendTimer=null;}
  if(old&&old.state!=='closed')try{await old.close();}catch(e){}
- engineMode='Belum aktif';localRejected=0;stats={frames:0,faults:0,rejected:0};lastBeat=0;clearMeters();updateAudioInfo();
+ engineMode='Belum aktif';localRejected=0;stats={frames:0,faults:0,rejected:0,clips:0,block:0};lastBeat=0;clearMeters();updateAudioInfo();
 }
 async function init(){
  if(initPromise)return initPromise;
  if(ctx&&node&&ctx.state!=='closed')return;
  initPromise=(async()=>{
   const C=window.AudioContext||window.webkitAudioContext;if(!C)throw Error('Web Audio tidak tersedia');
-  try{ctx=new C({sampleRate:48000,latencyHint:'interactive'});}catch(e){ctx=new C({latencyHint:'interactive'});}
-  const own=ctx;FS=own.sampleRate;curveCache.clear();
+  try{ctx=new C({...(requestedRate?{sampleRate:requestedRate}:{}),latencyHint:'interactive'});}catch(e){ctx=new C({latencyHint:'interactive'});}
+  const own=ctx;FS=own.sampleRate;curveCache.clear();if(requestedRate&&requestedRate!==FS)notice('Sample rate yang diminta tidak tersedia; memakai '+FS+' Hz.','warn');
   // Resume while activation is still available, and keep the output gate closed until the engine starts.
   await own.resume();
   try{
@@ -440,13 +472,13 @@ async function init(){
    node.onprocessorerror=()=>{if(node!==ownNode)return;running=false;setOutputGate(true);stopFile();stopTab();clearMeters();notice('AudioWorklet berhenti. Klik RESET ENGINE lalu mulai ulang.','warn');engineMode='Worklet error';updateAudioInfo();};
    engineMode='AudioWorklet';
   }catch(err){
-   core=new DlmsCore(FS);node=own.createScriptProcessor(4096,2,4);
+   core=new DlmsCore(FS);node=own.createScriptProcessor(fallbackFrames,2,4);
    const ownCore=core;node.onaudioprocess=e=>{if(core!==ownCore)return;const i=e.inputBuffer,o=e.outputBuffer;ownCore.process(i.getChannelData(0),i.getChannelData(1),[0,1,2,3].map(n=>o.getChannelData(n)));take(ownCore.report());ownCore.reset();};
-   engineMode='Fallback 4096';notice('Mode fallback ScriptProcessor; latensi/stabilitas bisa berbeda.','warn');
+   engineMode='Fallback '+fallbackFrames;notice('Mode fallback ScriptProcessor; bukan mode live yang direkomendasikan.','warn');
   }
   const sp=own.createChannelSplitter(4);node.connect(sp);mix=own.createChannelMerger(2);sp.connect(mix,0,0);sp.connect(mix,1,1);
-  an=[0,1,2,3].map(i=>{const a=own.createAnalyser();a.fftSize=8192;a.smoothingTimeConstant=.8;sp.connect(a,i);return a;});
-  spec=new Float32Array(4096);outputGate=own.createGain();outputGate.gain.value=0;mix.connect(outputGate);outputGate.connect(own.destination);
+  an=[0,1,2,3].map(i=>{const a=own.createAnalyser();a.fftSize=fftFrames;a.smoothingTimeConstant=.8;sp.connect(a,i);return a;});
+  resizeAnalysis();outputGate=own.createGain();outputGate.gain.value=0;mix.connect(outputGate);outputGate.connect(own.destination);
   if(selectedSink){if(typeof own.setSinkId==='function')try{await own.setSinkId(selectedSink);}catch(e){selectedSink='';$('sink').value='';notice('Perangkat output tidak tersedia. Memakai default OS.','warn');}else{selectedSink='';$('sink').value='';notice('Pemilihan output langsung tidak didukung; gunakan default OS.','warn');}}
   own.onstatechange=()=>{if(ctx===own)updateAudioInfo();};
   lastBeat=performance.now();flushSend();updateAudioInfo();
@@ -645,14 +677,17 @@ $('sink').onchange=async()=>{
  catch(e){$('sink').value=selectedSink;notice('Gagal memilih output: '+e.message,'warn');}
 };
 if(navigator.mediaDevices?.addEventListener)navigator.mediaDevices.addEventListener('devicechange',()=>notice('Perangkat audio berubah. Periksa output sistem atau refresh daftar perangkat.','warn'));
+$('rateRequest').onchange=()=>{const v=+$('rateRequest').value;if([0,44100,48000,96000].includes(v))requestedRate=v;notice(ctx?'Sample rate diterapkan setelah RESET ENGINE.':'Sample rate diterapkan saat MULAI SUARA.');};
+$('fallbackSize').onchange=()=>{const v=+$('fallbackSize').value;if([1024,2048,4096].includes(v))fallbackFrames=v;notice(ctx?'Buffer fallback diterapkan setelah RESET ENGINE.':'Buffer fallback telah dipilih.');};
+$('fftSize').onchange=()=>{const v=+$('fftSize').value;if([8192,16384,32768].includes(v)){fftFrames=v;resizeAnalysis();updateAudioInfo();}};
 setInterval(updateAudioInfo,500);
 window.addEventListener('pageshow',e=>{if(e.persisted)disposeAudio();});
 window.addEventListener('pagehide',()=>{running=false;setOutputGate(true);releaseFilePlayer();stopTab();if(ctx&&ctx.state!=='closed')ctx.close().catch(()=>{});ctx=null;node=null;initPromise=null;});
 
-/* ---------- diagnostik DSP V1.4 ---------- */
+/* ---------- diagnostik DSP V1.6 ---------- */
 function dspDiagnostics(){
  const issues=[],notes=[];
- if(FS!==48000)issues.push('Sample rate simulator '+FS+' Hz; firmware berjalan pada 48000 Hz. Respons filter/delay tidak identik.');
+ if(FS!==48000)notes.push('Sample rate simulator '+FS+' Hz; firmware berjalan pada 48000 Hz. Respons filter/delay tidak identik.');
  let total=0;
  for(let c=0;c<4;c++){
   const v=cfg[c],f=filters(v);total=Math.max(total,f.length);
@@ -673,7 +708,10 @@ function dspDiagnostics(){
  if(stats.faults)issues.push('DSP mendeteksi '+stats.faults+' sampel/state abnormal; output abnormal ditahan. Reset engine dan evaluasi filter.');
  if(stats.rejected)issues.push('DSP menolak '+stats.rejected+' paket parameter tidak valid.');
  if(!validDspPacket(params(),FS))issues.push('Paket parameter DSP tidak valid.');
- notes.push('Kontrak DSP browser: '+NP+' parameter dasar + matrix 2×2. Firmware paket (basis V1.4): 118 dasar + 4 parameter routing per kanal; 48000 Hz.');
+ notes.push('Kontrak DSP browser: '+NP+' parameter dasar + matrix 2×2. Firmware V1.6: 118 dasar + 4 parameter routing per kanal; 48000 Hz.');
+ notes.push('Output hard clip: '+stats.clips+' sampel. Blok DSP '+(stats.block||'n/a')+' sampel; FFT '+fftFrames+'.');
+ if(stats.clips)issues.push('Output pernah melewati full scale; kurangi gain/headroom sebelum output.');
+ if(20000>.49*FS)notes.push('Batas frekuensi efektif pada sample rate ini: '+Math.round(.49*FS)+' Hz.');
  notes.push('Limiter: peak limiter tanpa look-ahead; bukan proteksi true-peak.');
  notes.push('Diagnostik memeriksa parameter, koefisien dan heartbeat; bukan SPL, kualitas audio fisik, CPU hardware, atau verifikasi headset.');
  const report=(issues.length?'PERLU DIPERIKSA:\n• '+[...new Set(issues)].join('\n• '):'LULUS pemeriksaan parameter dan stabilitas koefisien.')+'\n\n'+notes.join('\n');
@@ -687,7 +725,7 @@ const strips=['IN 1','IN 2','OUT 1','OUT 2'].map((name,i)=>{
  const title=el('input',{className:'nm',value:name,maxLength:12,title:'Klik untuk mengubah nama',ariaLabel:'Nama '+name});
  const c=ORD[i],isIn=i<2;
  const get=()=>cfg[c][67];
- const set=v=>{v=fix(67,Number.isFinite(v)?Math.round(v*2)/2:cfg[c][67]);cfg[c][67]=v;cfg[c][73]=1;changed();};
+ const set=v=>{v=fix(67,Number.isFinite(v)?v:cfg[c][67]);cfg[c][67]=v;cfg[c][73]=1;changed();};
  const clip=el('div',{className:'clip',textContent:'CLIP'});
  const mute=el('button',{className:'mute',textContent:'MUTE',onclick:()=>{cfg[c][MUTE]=cfg[c][MUTE]?0:1;changed();}});
  const scale=el('div',{className:'scale'});
@@ -704,9 +742,9 @@ const strips=['IN 1','IN 2','OUT 1','OUT 2'].map((name,i)=>{
   const dy=gesture.y-e.clientY;if(!gesture.moved&&Math.abs(dy)<5)return;gesture.moved=true;set(gesture.g+dy*72/gesture.height);
  };
  fader.onpointerup=fader.onpointercancel=fader.onlostpointercapture=()=>{gesture=null;};
- fader.onkeydown=e=>{const s={ArrowUp:.5,ArrowDown:-.5}[e.key];if(s){e.preventDefault();pick(c);set(get()+s);}else if(e.key==='Enter'){pick(c);}};
+ fader.onkeydown=e=>{const s={ArrowUp:.1,ArrowDown:-.1}[e.key];if(s){e.preventDefault();pick(c);set(get()+s);}else if(e.key==='Enter'){pick(c);}};
  const leds=[...Array(36)].map(()=>el('i'));
- const num=el('input',{type:'number',min:-60,max:12,step:.5,ariaLabel:'Gain '+name+' dB',onchange:()=>{set(num.value===''?get():+num.value);num.value=get();}});
+ const num=el('input',{type:'number',min:-60,max:12,step:.1,ariaLabel:'Gain '+name+' dB',onchange:()=>{set(num.value===''?get():+num.value);num.value=get();}});
  const lv=el('div',{className:'lv'}),gr=el('div',{className:'mut',textContent:'GR 0.0'});
  const lim=el('div',{className:'lim',textContent:'LIMIT'}),mark=el('b');mark.hidden=true;
  const cmp=el('div',{className:'cmp',textContent:'COMP'});
@@ -741,7 +779,9 @@ function meters(now){
 }
 
 /* ---------- spektrum + PEQ ---------- */
-const curveCache=new Map(),spectrumBuffers=[new Float32Array(4096),new Float32Array(4096)];
+const curveCache=new Map();let spectrumBuffers=[new Float32Array(4096),new Float32Array(4096)];
+function resizeAnalysis(){for(const a of an)a.fftSize=fftFrames;spec=new Float32Array(fftFrames/2);spectrumBuffers=[new Float32Array(fftFrames/2),new Float32Array(fftFrames/2)];}
+
 const CH=['#22d3ee','#f472b6','#a3e635','#fbbf24'],S=c=>strips[ORD.indexOf(c)];
 function sumGraph(){
  const cs=$('sum'),d=window.devicePixelRatio||1,w=cs.clientWidth,h=cs.clientHeight;if(w<2||h<2)return;
@@ -753,8 +793,8 @@ function sumGraph(){
  g.save();g.beginPath();g.rect(0,0,w,h-3);g.clip();
  const data=spectrumBuffers;for(let c=0;c<2;c++)an[c].getFloatFrequencyData(data[c]);
  [0,1].forEach(c=>{g.beginPath();
-  for(let px=0;px<=w;px+=3){const a=Math.max(1,Math.floor(20*1000**(px/w)/FS*8192)),b=Math.max(a+1,Math.ceil(20*1000**((px+3)/w)/FS*8192));
-   let m=-120;for(let i=a;i<b&&i<4096;i++)m=Math.max(m,data[c][i]);g.lineTo(px,h*(1-clamp((m+100)/100,0,1)));}
+  for(let px=0;px<=w;px+=3){const a=Math.max(1,Math.floor(20*1000**(px/w)/FS*fftFrames)),b=Math.max(a+1,Math.ceil(20*1000**((px+3)/w)/FS*fftFrames));
+   let m=-120;for(let i=a;i<b&&i<fftFrames/2;i++)m=Math.max(m,data[c][i]);g.lineTo(px,h*(1-clamp((m+100)/100,0,1)));}
   g.strokeStyle=CH[c];g.lineWidth=1.6;g.stroke();});g.restore();
 }
 const cv=$('cv'),W=()=>cv.clientWidth,H=()=>cv.clientHeight;
@@ -774,8 +814,8 @@ function graph(){
   an[ch].getFloatFrequencyData(spec);
   g.beginPath();g.moveTo(0,H());
   for(let px=0;px<=W();px+=3){
-   const a=Math.max(1,Math.floor(fx(px)/FS*8192)),b=Math.max(a+1,Math.ceil(fx(px+3)/FS*8192));
-   let m=-120;for(let i=a;i<b&&i<4096;i++)m=Math.max(m,spec[i]);
+   const a=Math.max(1,Math.floor(fx(px)/FS*fftFrames)),b=Math.max(a+1,Math.ceil(fx(px+3)/FS*fftFrames));
+   let m=-120;for(let i=a;i<b&&i<fftFrames/2;i++)m=Math.max(m,spec[i]);
    g.lineTo(px,H()*(1-clamp((m+100)/100,0,1)));
   }
   g.lineTo(W(),H());g.fillStyle=CH[ch]+'33';g.fill();
@@ -803,7 +843,7 @@ function graph(){
  for(let b=0;b<15;b++){const [px,py]=dot(b);g.beginPath();g.arc(px,py,9,0,7);const act=b===band||Math.abs(v[8+b*4])>=.05;g.fillStyle=act?CH[ch]:'#334155';g.fill();if(b===band){g.strokeStyle='#fff';g.lineWidth=2;g.stroke();}g.fillStyle=act?'#06121a':'#fff';g.fillText(b+1,px,py+3.5);}
  g.textAlign='left';
 }
-const dot=b=>[x(cfg[ch][7+b*4]),y(cfg[ch][8+b*4])];
+const dot=b=>[x(effectiveFreq(cfg[ch][7+b*4])),y(cfg[ch][8+b*4])];
 let dragging=false;
 const at=e=>{const r=cv.getBoundingClientRect();return [e.clientX-r.left,e.clientY-r.top];};
 function near(px,py){
@@ -813,7 +853,7 @@ function near(px,py){
 }
 cv.onpointerdown=e=>{const b=near(...at(e));if(b<0)return;band=b;dragging=true;cv.setPointerCapture(e.pointerId);render();};
 cv.onpointermove=e=>{if(!dragging)return;const [px,py]=at(e),o=6+band*4;
- cfg[ch][o+1]=fix(o+1,fx(px));cfg[ch][o+2]=fix(o+2,Math.round(yd(py)*2)/2);changed(true);};
+ cfg[ch][o+1]=fix(o+1,fx(px));cfg[ch][o+2]=fix(o+2,yd(py));changed(true);};
 cv.onpointerup=cv.onpointercancel=()=>{if(dragging){dragging=false;render();}};
 cv.addEventListener('wheel',e=>{const b=near(...at(e));if(b<0)return;e.preventDefault();band=b;const i=9+b*4;cfg[ch][i]=fix(i,cfg[ch][i]*(e.deltaY<0?1.15:1/1.15));changed();render();},{passive:false});
 
@@ -840,14 +880,14 @@ const UNIT=[['ms',1],['meter',.343],['ft',.343*3.28084]];
 function delayView(){
  const c=ch,p=66;
  const rows=UNIT.map(([n,k])=>{
-  const e=el('input',{type:'number',min:0,max:+((c>=2?50:PD[p].mx)*k).toFixed(2),step:n==='ms'?.1:.01,ariaLabel:NM[c]+' delay '+n});
-  const show=()=>{e.value=+(cfg[c][p]*k).toFixed(2);};
+  const e=el('input',{type:'number',min:0,max:+((c>=2?50:PD[p].mx)*k).toFixed(2),step:n==='ms'?.01:.001,ariaLabel:NM[c]+' delay '+n});
+  const show=()=>{e.value=+(cfg[c][p]*k).toFixed(n==='ms'?2:3);};
   e.oninput=()=>{const v=+e.value;if(e.value!==''&&v>=0&&v<=+e.max){setF(c,p,v/k);changed();}};
   e.onchange=()=>{if(e.value!=='')setF(c,p,+e.value/k);show();changed();};
   e.onblur=show;show();delays.push([e,show]);return field('Delay ('+n+')',e);
  });
  return el('div',{},el('h3',{textContent:'Delay'}),field(PD[72].n,control(72)),...rows,slide(p),
-  el('div',{className:'mut',textContent:'Jarak dihitung dengan cepat rambat suara 343 m/s (suhu sekitar 20 °C). Ketelitian 0,1 ms = 3,4 cm.'}));
+  el('div',{className:'mut',textContent:'Jarak dihitung dengan cepat rambat suara 343 m/s (suhu sekitar 20 °C). Langkah 0,01 ms ≈ 3,4 mm. Interpolasi Lagrange, bukan akurasi pengukuran akustik.'}));
 }
 const field=(t,c)=>el('label',{className:'f'},t,c);
 function render(){
@@ -887,11 +927,11 @@ function geqView(){
  const cols=GF.map((f,i)=>{
   const p=G0+i,knob=el('u',{style:'background:'+CH[c]}),t=el('div',{className:'gt',tabIndex:0},knob);
   t.setAttribute('role','slider');t.setAttribute('aria-label',NM[c]+' EQ '+hz(f)+' Hz');
-  const drag=e=>{const b=t.getBoundingClientRect();set(p,Math.round((1-2*(e.clientY-b.top)/b.height)*r*2)/2);};
+  const drag=e=>{const b=t.getBoundingClientRect();set(p,(1-2*(e.clientY-b.top)/b.height)*r);};
   t.onpointerdown=e=>{t.setPointerCapture(e.pointerId);drag(e);};
   t.onpointermove=e=>{if(t.hasPointerCapture(e.pointerId))drag(e);};
   t.ondblclick=()=>set(p,0);
-  t.onkeydown=e=>{const k={ArrowUp:.5,ArrowDown:-.5}[e.key];if(k){e.preventDefault();set(p,v[p]+k);}};
+  t.onkeydown=e=>{const k={ArrowUp:.1,ArrowDown:-.1}[e.key];if(k){e.preventDefault();set(p,v[p]+k);}};
   gfaders.push([knob,p,c,t]);
   const num=control(p,c);num.min=-24;num.max=24;
   return el('div',{className:'gc'},el('span',{textContent:'+'+r}),t,el('span',{textContent:'-'+r}),num,el('span',{textContent:hz(f)}));
@@ -958,8 +998,8 @@ function drawRoute(){
    for(let i=0;i<2;i++){
     const label=NM[i+2]+' ke '+NM[c];
     const toggle=el('button',{ariaLabel:'Aktifkan jalur '+label,onclick:()=>{const x=routing[c][i];setRoute(c,i,!x.on,x.db);changed();drawRoute();}});
-    const slider=el('input',{type:'range',min:-60,max:0,step:.5,ariaLabel:'Level jalur '+label});
-    const num=el('input',{type:'number',min:-60,max:0,step:.5,ariaLabel:'Level dB '+label,title:'Level routing (dB)'});
+    const slider=el('input',{type:'range',min:-60,max:0,step:.1,ariaLabel:'Level jalur '+label});
+    const num=el('input',{type:'number',min:-60,max:0,step:.1,ariaLabel:'Level dB '+label,title:'Level routing (dB)'});
     slider.oninput=()=>{setRoute(c,i,routing[c][i].on,+slider.value);num.value=slider.value;changed();drawRoute();};
     num.onchange=()=>{const v=num.value.trim()===''?routing[c][i].db:+num.value;if(Number.isFinite(v))setRoute(c,i,routing[c][i].on,v);num.value=Number(routing[c][i].db.toFixed(1));changed();drawRoute();};
     const cell=el('div',{className:'matrix-cell'},toggle,slider,el('div',{className:'row',style:'flex-wrap:nowrap'},num,el('span',{className:'mut',textContent:'dB'})));
