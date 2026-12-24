@@ -1,8 +1,8 @@
 <!DOCTYPE html>
 <html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>DLMS Mini DSP 2x2 ZURA AUDIO — Build 1.8 • Phase & FIR</title>
+<title>DLMS Mini DSP 2x2 ZURA AUDIO — Build 1.9 • Measurement & Calibration</title>
 <meta name="theme-color" content="#090c10">
-<meta name="claude:search" content="Simulator DLMS 2x2 di browser. Fader dan LED meter input serta output sampai +12 dB, PEQ 15 band yang bisa digeser di spektrum, EQ 31 band, compressor, routing input, crossover, delay, limiter, FIR EQ, phase analyzer, dan preset.">
+<meta name="claude:search" content="Simulator DLMS 2x2 di browser. Fader dan LED meter input serta output sampai +12 dB, PEQ 15 band yang bisa digeser di spektrum, EQ 31 band, compressor, routing input, crossover, delay, limiter, FIR EQ, phase analyzer, measurement, Auto EQ, dan preset.">
 <style>
 :root{color-scheme:dark;--bg:#090c10;--pan:#11161f;--pan2:#161d29;--line:#242f40;--fg:#e8edf5;--mut:#7c8ba1;--acc:#1e90ff;--red:#ef4444}
 *{box-sizing:border-box}
@@ -39,7 +39,7 @@ h3{margin:0 0 6px;font-size:11px;text-transform:uppercase;color:#38bdf8}
 </style><style>.nm{width:100%;min-width:0;text-align:center;font-weight:700;background:transparent;border:1px dashed transparent;border-radius:4px;color:inherit;padding:2px 0}.nm:hover,.nm:focus{border-color:#3b4d6b}</style><link rel="manifest" href="./manifest.webmanifest"></head><body>
 <div class="wrap">
 <header class="row">
- <strong style="color:#38bdf8;font-size:14px">DLMS MINI DSP 2x2 ZURA AUDIO <small style="color:#94a3b8">V1.8 • PHASE & FIR</small></strong>
+ <strong style="color:#38bdf8;font-size:14px">DLMS MINI DSP 2x2 ZURA AUDIO <small style="color:#94a3b8">V1.9 • MEASUREMENT</small></strong>
  <div class="row" id="pre"></div>
  <span id="pm" class="mut"></span>
 </header>
@@ -172,7 +172,7 @@ h3{margin:0 0 6px;font-size:11px;text-transform:uppercase;color:#38bdf8}
    <div class="bands" id="bands"></div>
    <div class="row" id="bandctl"></div>
   </div>
-  <div class="row"><button id="t0" class="on">TABEL PEQ 15 BAND</button><button id="t1">CROSSOVER</button><button id="t2">DELAY &amp; LIMITER</button><button id="t3">EQ 31 BAND</button><button id="t4">COMPRESSOR</button><button id="t5">PRESET</button><button id="t6">PHASE &amp; FIR</button></div>
+  <div class="row"><button id="t0" class="on">TABEL PEQ 15 BAND</button><button id="t1">CROSSOVER</button><button id="t2">DELAY &amp; LIMITER</button><button id="t3">EQ 31 BAND</button><button id="t4">COMPRESSOR</button><button id="t5">PRESET</button><button id="t6">PHASE &amp; FIR</button><button id="t7">MEASUREMENT</button></div>
   <div class="card" id="ed" style="overflow-x:auto"></div>
  </div>
 </div>
@@ -468,6 +468,18 @@ class DlmsCore{
  report(){this.m.frames=this.frames;this.m.faults=this.faults;this.m.rejected=this.rejected;this.m.clips=this.clips;this.m.block=this.block;this.m.tpOver=this.tpOver;this.m.delays=[this.dyn[0].delay,this.dyn[2].delay];this.m.firDelays=[this.fir[0].delay,this.fir[2].delay];return this.m;}
 }
 if(typeof registerProcessor==='function'){
+ // Captures aligned reference and isolated mic channels; output always silence.
+ registerProcessor('dlms-measure',class extends AudioWorkletProcessor{
+  constructor(o){super();const seconds=Number(o?.processorOptions?.seconds)||6;this.n=Math.round(sampleRate*Math.min(8,Math.max(3,seconds)));this.x=new Float32Array(this.n);this.y=new Float32Array(this.n);this.i=0;this.next=sampleRate;this.done=false;}
+  process(inputs,outputs){
+   const out=outputs[0]?.[0];if(out)out.fill(0);if(this.done)return false;
+   const x=inputs[0]?.[0],y=inputs[1]?.[0],len=out?.length||128;
+   for(let j=0;j<len&&this.i<this.n;j++,this.i++){this.x[this.i]=x?.[j]??0;this.y[this.i]=y?.[j]??0;}
+   if(this.i>=this.n){this.done=true;this.port.postMessage({x:this.x,y:this.y},[this.x.buffer,this.y.buffer]);return false;}
+   if(this.i>=this.next){this.next+=sampleRate;this.port.postMessage({progress:this.i/this.n});}
+   return true;
+  }
+ });
  registerProcessor('dlms',class extends AudioWorkletProcessor{
   constructor(){super();this.core=new DlmsCore(sampleRate);this.count=0;
    this.port.onmessage=e=>{const m=e.data;if(m.p)this.core.configure(m.p);if(m.test)this.core.setTest(m.test);};}
@@ -603,7 +615,121 @@ function phaseTrim(a,b,f){
  const deg=diffC(a.complex,b.complex)*180/Math.PI,ms=deg/360/f*1000;
  return {deg,d:[Math.max(0,ms),Math.max(0,-ms)]};
 }
-/* ---------- audio lifecycle V1.8 ---------- */
+/* ---------- V1.9 measurement: FFT, delay, H1 Welch and bounded EQ ---------- */
+const mDb=x=>20*Math.log10(Math.max(1e-12,x));
+const mPow2=n=>2**Math.ceil(Math.log2(n));
+function mFFT(re,im,inverse=false){
+ const n=re.length;if(n!==im.length||n<2||(n&(n-1)))throw Error('FFT size');
+ for(let i=1,j=0;i<n;i++){let b=n>>1;while(j&b){j^=b;b>>=1;}j^=b;if(i<j){[re[i],re[j]]=[re[j],re[i]];[im[i],im[j]]=[im[j],im[i]];}}
+ for(let len=2;len<=n;len*=2){
+  const h=len/2,ang=(inverse?2:-2)*Math.PI/len,cr=Math.cos(ang),ci=Math.sin(ang);
+  for(let i=0;i<n;i+=len){let wr=1,wi=0;for(let k=0;k<h;k++){
+   const a=i+k,b=a+h,tr=wr*re[b]-wi*im[b],ti=wr*im[b]+wi*re[b],ar=re[a],ai=im[a];
+   re[a]=ar+tr;im[a]=ai+ti;re[b]=ar-tr;im[b]=ai-ti;
+   const next=wr*cr-wi*ci;wi=wr*ci+wi*cr;wr=next;
+  }}
+ }
+ if(inverse)for(let i=0;i<n;i++){re[i]/=n;im[i]/=n;}
+}
+function mLevel(a){
+ let peak=0,ss=0;for(const v of a){if(!Number.isFinite(v))throw Error('Sampel ukur tidak valid');peak=Math.max(peak,Math.abs(v));ss+=v*v;}
+ return {peak,rms:Math.sqrt(ss/Math.max(1,a.length))};
+}
+function mDelay(x,y,fs){
+ // Zero padded, band-limited GCC-PHAT, signed lag, not physical latency alone.
+ const len=Math.min(x.length,y.length,Math.round(fs*2)),n=mPow2(len*2),xr=new Float64Array(n),xi=new Float64Array(n),yr=new Float64Array(n),yi=new Float64Array(n);
+ const off=Math.floor((x.length-len)/2);
+ for(let i=0;i<len;i++){const w=.5-.5*Math.cos(2*Math.PI*i/(len-1));xr[i]=x[off+i]*w;yr[i]=y[off+i]*w;}
+ mFFT(xr,xi);mFFT(yr,yi);
+ let max=0;for(let i=0;i<n;i++){const f=Math.min(i,n-i)*fs/n;if(f>=80&&f<=8000)max=Math.max(max,Math.hypot(xr[i],xi[i])*Math.hypot(yr[i],yi[i]));}
+ for(let i=0;i<n;i++){
+  const f=Math.min(i,n-i)*fs/n,a=yr[i]*xr[i]+yi[i]*xi[i],b=yi[i]*xr[i]-yr[i]*xi[i],m=Math.hypot(a,b);
+  xr[i]=f>=80&&f<=8000&&m>Math.max(max*1e-7,1e-12)?a/m:0;xi[i]=f>=80&&f<=8000&&m>Math.max(max*1e-7,1e-12)?b/m:0;
+ }
+ mFFT(xr,xi,true);
+ const lim=Math.min(Math.round(.25*fs),len/3|0),at=i=>Math.abs(xr[(i+n)%n]);let best=0,lag=0,ss=0;
+ for(let i=-lim;i<=lim;i++){const a=at(i);ss+=a*a;if(a>best){best=a;lag=i;}}
+ let second=0;for(let i=-lim;i<=lim;i++)if(Math.abs(i-lag)>Math.ceil(.003*fs))second=Math.max(second,at(i));
+ const z=best/Math.max(1e-12,Math.sqrt(ss/(2*lim+1))),ratio=best/Math.max(second,1e-12);
+ return {lag,ms:lag*1000/fs,ratio,z,valid:best>0&&z>=8&&ratio>=1.15&&Math.abs(lag)<lim-2};
+}
+function mCalibration(text){
+ if(typeof text!=='string'||text.length>300000)throw Error('Kalibrasi terlalu besar');
+ const rows=[];for(const line of text.split(/\r?\n/)){
+  const t=line.trim();if(!t||t.startsWith('#')||t.startsWith('*')||t.startsWith(';'))continue;
+  if(/^frequency\b|^freq\b|^hz\b/i.test(t))continue;
+  const a=t.split(/[\s,;]+/);if(a.length!==2)throw Error('Gunakan dua kolom: Hz deviasi_dB');
+  const f=Number(a[0]),db=Number(a[1]);if(!Number.isFinite(f)||!Number.isFinite(db)||f<10||f>48000||Math.abs(db)>30||rows.length&&f<=rows.at(-1)[0])throw Error('Kalibrasi harus frekuensi naik, 10–48000 Hz dan ±30 dB');
+  rows.push([f,db]);if(rows.length>10000)throw Error('Maksimum 10000 titik');
+ }
+ if(rows.length<2)throw Error('Minimal dua titik kalibrasi');return rows;
+}
+function mCalAt(rows,f){
+ if(!rows.length)return 0;if(f<rows[0][0]||f>rows.at(-1)[0])return null;
+ let a=0,b=rows.length-1;while(b-a>1){const i=(a+b)>>1;if(rows[i][0]<=f)a=i;else b=i;}
+ const [f0,d0]=rows[a],[f1,d1]=rows[b];return d0+(d1-d0)*Math.log(f/f0)/Math.log(f1/f0);
+}
+function mAnalyze(x,y,fs,cal=[]){
+ if(![44100,48000,96000].includes(fs)&&(!Number.isFinite(fs)||fs<32000||fs>96000))throw Error('Sample rate ukur di luar 32–96 kHz');
+ if(x.length!==y.length||x.length<fs*3||x.length>fs*8)throw Error('Durasi ukur tidak valid');
+ const ref=mLevel(x),mic=mLevel(y);
+ if(mDb(ref.rms)<-50||mDb(mic.rms)<-60)throw Error('Level referensi/mikrofon terlalu rendah');
+ if(ref.peak>=.98||mic.peak>=.98)throw Error('Peak mendekati clipping; kecilkan level ukur');
+ const delay=mDelay(x,y,fs);if(!delay.valid)throw Error('Delay tidak meyakinkan; gunakan sumber broadband, satu speaker, ruangan lebih tenang');
+ const n=Math.min(32768,mPow2(fs*.65)),half=n/2,hop=n/2;
+ const startX=Math.max(0,-delay.lag),startY=Math.max(0,delay.lag),len=Math.min(x.length-startX,y.length-startY);
+ const xx=new Float64Array(half+1),yy=new Float64Array(half+1),cr=new Float64Array(half+1),ci=new Float64Array(half+1);
+ const xr=new Float64Array(n),xi=new Float64Array(n),yr=new Float64Array(n),yi=new Float64Array(n),win=Float64Array.from({length:n},(_,i)=>.5-.5*Math.cos(2*Math.PI*i/(n-1)));
+ let frames=0;
+ for(let off=0;off+n<=len;off+=hop){
+  xi.fill(0);yi.fill(0);
+  for(let i=0;i<n;i++){xr[i]=x[startX+off+i]*win[i];yr[i]=y[startY+off+i]*win[i];}
+  mFFT(xr,xi);mFFT(yr,yi);
+  for(let i=1;i<=half;i++){xx[i]+=xr[i]*xr[i]+xi[i]*xi[i];yy[i]+=yr[i]*yr[i]+yi[i]*yi[i];cr[i]+=yr[i]*xr[i]+yi[i]*xi[i];ci[i]+=yi[i]*xr[i]-yr[i]*xi[i];}
+  frames++;
+ }
+ const max=xx.reduce((a,b)=>Math.max(a,b),0);
+ const bands=GF.map(f=>{
+  const low=f/2**(1/6),hi=f*2**(1/6),cc=mCalAt(cal,f);let db=0,coh=0,good=0,total=0,center=-1,cd=Infinity;
+  const a=Math.max(1,Math.ceil(low*n/fs)),b=Math.min(half-1,Math.floor(hi*n/fs));
+  for(let k=a;k<=b;k++){
+   total++;const power=xx[k],py=yy[k],z=cr[k]*cr[k]+ci[k]*ci[k];
+   if(power<Math.max(max*1e-6,1e-18)||py<1e-18)continue;
+   const c=Math.min(1,z/(power*py));if(c<.7)continue;
+   db+=mDb(Math.sqrt(z)/power);coh+=c;good++;const d=Math.abs(k*fs/n-f);if(d<cd){cd=d;center=k;}
+  }
+  const valid=good>=2&&good>=total*.5&&cc!==null,phaseHz=valid&&center>=0?center*fs/n:null;
+  const phaseResidual=phaseHz===null?null:Math.atan2(ci[center],cr[center])*180/Math.PI,phaseTotal=phaseHz===null?null:((phaseResidual-360*center*delay.lag/n+180)%360+360)%360-180;
+  return {f,db:valid?db/good-cc:null,coh:good?coh/good:0,good,total,phaseHz,phaseResidual,phaseTotal};
+ });
+ if(bands.filter(b=>b.db!==null).length<6)throw Error('Kurang dari 6 band koheren; gunakan pink noise atau sinyal broadband dan periksa mikrofon');
+ return {fs,frames,n,delay,ref:{peak:mDb(ref.peak),rms:mDb(ref.rms)},mic:{peak:mDb(mic.peak),rms:mDb(mic.rms)},calibrated:cal.length>0,bands};
+}
+const MED=a=>{a=[...a].sort((x,y)=>x-y);return a.length?a[Math.floor(a.length/2)]:null;};
+function mEqPlan(result,base,lo,hi,cut=6,tilt=0){
+ if(!result||base.length!==31||!base.every(x=>Number.isFinite(x)&&Math.abs(x)<=24)||!Number.isFinite(lo)||!Number.isFinite(hi)||lo<20||hi>20000||lo>=hi||!Number.isFinite(cut)||cut<1||cut>6||Math.abs(tilt)>3)throw Error('Parameter Auto EQ tidak valid');
+ const rows=result.bands.map((b,i)=>({...b,i})).filter(b=>b.db!==null&&b.f>=lo&&b.f<=hi);
+ if(rows.length<4)throw Error('Minimal 4 band valid pada rentang tuning');
+ const anchor=MED(rows.map(b=>b.db-tilt*Math.log2(b.f/1000))),wanted=rows.map(b=>Math.max(-cut,Math.min(0,anchor+tilt*Math.log2(b.f/1000)-b.db+.5)));
+ // Fit actual EQ31 biquads (same Q as DSP), cut only, with dense-grid bound.
+ const fs=result.fs,grid=Array.from({length:241},(_,i)=>20*1000**(i/240)).filter(f=>f<fs*.49),freqs=rows.map(b=>b.f).concat(grid);
+ const resp=(i,g,f)=>{if(Math.abs(g)<.05)return 0;const q=design(0,effectiveFreq(GF[i]),g,4.32),w=2*Math.PI*f/fs,cs=Math.cos(w),sn=Math.sin(w),c2=Math.cos(2*w),s2=Math.sin(2*w);return mDb(Math.hypot(q[0]+q[1]*cs+q[2]*c2,q[1]*sn+q[2]*s2)/Math.hypot(1+q[3]*cs+q[4]*c2,q[3]*sn+q[4]*s2));};
+ const gains=base.slice(),sum=new Float64Array(freqs.length);
+ const loss=(vals)=>wanted.reduce((v,t,j)=>v+(vals[j]-t)**2,0);
+ let score=loss(sum);
+ for(let pass=0;pass<12;pass++){let change=false;for(const b of rows){
+  const i=b.i,old=gains[i],next=Math.max(-24,Math.round((old-.5)*10)/10);if(next>=old||base[i]-next>cut+.0001)continue;
+  const d=freqs.map((f,j)=>sum[j]+resp(i,next,f)-resp(i,old,f));if(d.some(v=>v< -cut-.001||v>.001))continue;
+  const sc=loss(d)+.04*(base[i]-next);if(sc+1e-8<score){gains[i]=next;sum.set(d);score=loss(sum);change=true;}
+ }if(!change)break;}
+ return {anchor,lo,hi,cut,tilt,gains,base:base.slice(),changes:gains.map((v,i)=>v-base[i]),rows:rows.map((b,j)=>({f:b.f,measured:b.db,target:anchor+tilt*Math.log2(b.f/1000),predicted:b.db+sum[j],coh:b.coh})),maxCut:-Math.min(0,...sum),maeBefore:Math.sqrt(wanted.reduce((a,b)=>a+b*b,0)/rows.length),maeAfter:Math.sqrt(loss(sum)/rows.length)};
+}
+function mVoltage(testDb,measured,target){
+ if(![testDb,measured,target].every(Number.isFinite)||testDb< -60||testDb>0||measured<=0||target<=0||measured>1000||target>1000)return null;
+ const db=testDb+20*Math.log10(target/measured);return {db,threshold:db+12,valid:db>=-60&&db<=0};
+}
+
+/* ---------- audio lifecycle V1.9 ---------- */
 let ctx=null,node=null,core=null,player=null,fileNode=null,selectedFile=null,fileURL=null,loadedFileURL=null,fileEpoch=0,running=false,an=[],spec=null,mix=null,outputGate=null;
 let initPromise=null,runQueue=Promise.resolve(),sendTimer=null,engineMode='Belum aktif',lastBeat=0,stats={frames:0,faults:0,rejected:0,clips:0,block:0,tpOver:0,delays:[0,0],firDelays:[0,0],tp:[0,0,0,0],rms:[0,0,0,0]},selectedSink='',captureEpoch=0,tabStream=null,tabNode=null,pending=null,captureBusy=false;
 let localRejected=0,sourceRevision=0,requestedRate=48000,fallbackFrames=2048,fftFrames=8192;
@@ -627,6 +753,7 @@ function take(m){
   for(const k of ['out','ci','co'])if(Number.isFinite(m[k]?.[c]))lvl[k][c]=Math.max(lvl[k][c],m[k][c]);
   for(const k of ['gr','cr'])if(Number.isFinite(m[k]?.[c]))lvl[k][c]=Math.min(lvl[k][c],m[k][c]);
  }
+ if(mSession?.work&&!mSession.captured){const c=mSession.channel;if((m.gr?.[c]??1)<.97||(m.cr?.[c]??0)<-.3)mCancel('Dynamics OUT sedang mereduksi gain; kecilkan level pengukuran.');}
 }
 function notice(t,type='info'){$('msg').textContent=t;$('msg').style.color=type==='warn'?'#fbbf24':type==='ok'?'#4ade80':'';}
 function setOutputGate(instant=false){
@@ -653,10 +780,11 @@ function updateAudioInfo(){
  const dl=$('dynLive');if(dl)dl.textContent='Ceiling '+(cfg[ch][68]-12).toFixed(1)+' dBFS • '+(dynamics[ch].mode===2&&cfg[ch][74]?'Peak 4×: '+db(stats.tp[ch])+' dBTP est. • ':dynamics[ch].mode===3&&cfg[ch][74]?'RMS detector: '+db(stats.rms[ch])+' dBFS • ':'')+'Delay tambahan kanal: '+ms(ds[ch<2?0:1]/FS)+' • GR '+(S(ch).grv||0).toFixed(1)+' dB';
 
  if(stale)$('health').style.color='#fbbf24';else $('health').style.color='';
+ if(tab===7)mRefresh();
  $('au').textContent=running&&st!=='running'?'▶ RESUME AUDIO':running?'■ STOP SUARA':'▶ MULAI SUARA';
 }
 async function disposeAudio(){
- running=false;setOutputGate(true);releaseFilePlayer();stopTab();
+ mCancel("Engine di-reset.");running=false;setOutputGate(true);releaseFilePlayer();stopTab();
  const old=ctx;ctx=null;node=null;core=null;outputGate=null;mix=null;an=[];spec=null;initPromise=null;
  if(sendTimer!==null){clearTimeout(sendTimer);sendTimer=null;}
  if(old&&old.state!=='closed')try{await old.close();}catch(e){}
@@ -677,7 +805,7 @@ async function init(){
    try{await own.audioWorklet.addModule(url);}catch(e){await own.audioWorklet.addModule('data:text/javascript;charset=utf-8,'+encodeURIComponent(src));}finally{URL.revokeObjectURL(url);}
    node=new AudioWorkletNode(own,'dlms',{numberOfInputs:1,numberOfOutputs:1,outputChannelCount:[4],channelCount:2,channelCountMode:'explicit',channelInterpretation:'speakers'});
    const ownNode=node;node.port.onmessage=e=>{if(node===ownNode)take(e.data);};
-   node.onprocessorerror=()=>{if(node!==ownNode)return;running=false;setOutputGate(true);stopFile();stopTab();clearMeters();notice('AudioWorklet berhenti. Klik RESET ENGINE lalu mulai ulang.','warn');engineMode='Worklet error';updateAudioInfo();};
+   node.onprocessorerror=()=>{if(node!==ownNode)return;mCancel('Engine error.');running=false;setOutputGate(true);stopFile();stopTab();clearMeters();notice('AudioWorklet berhenti. Klik RESET ENGINE lalu mulai ulang.','warn');engineMode='Worklet error';updateAudioInfo();};
    engineMode='AudioWorklet';
   }catch(err){
    core=new DlmsCore(FS);node=own.createScriptProcessor(fallbackFrames,2,4);
@@ -688,7 +816,7 @@ async function init(){
   an=[0,1,2,3].map(i=>{const a=own.createAnalyser();a.fftSize=fftFrames;a.smoothingTimeConstant=.8;sp.connect(a,i);return a;});
   resizeAnalysis();outputGate=own.createGain();outputGate.gain.value=0;mix.connect(outputGate);outputGate.connect(own.destination);
   if(selectedSink){if(typeof own.setSinkId==='function')try{await own.setSinkId(selectedSink);}catch(e){selectedSink='';$('sink').value='';notice('Perangkat output tidak tersedia. Memakai default OS.','warn');}else{selectedSink='';$('sink').value='';notice('Pemilihan output langsung tidak didukung; gunakan default OS.','warn');}}
-  own.onstatechange=()=>{if(ctx===own)updateAudioInfo();};
+  own.onstatechange=()=>{if(ctx===own){if(own.state!=='running')mCancel('Audio berhenti.');updateAudioInfo();}};
   lastBeat=performance.now();flushSend();updateAudioInfo();
  })();
  try{await initPromise;}catch(e){const old=ctx;ctx=null;node=null;core=null;outputGate=null;mix=null;an=[];if(old&&old.state!=='closed')try{await old.close();}catch(_){}throw e;}finally{initPromise=null;}
@@ -723,7 +851,7 @@ function releaseFilePlayer(){
 }
 function selectTrack(index,playNow=true){
  if(!Number.isInteger(index)||index<0||index>=playlist.length)return false;
- unloadFile();trackIndex=index;selectedFile=playlist[index];playlistFinished=false;sourceRevision++;updatePlaylistUI();
+ mCancel("Track berubah.");unloadFile();trackIndex=index;selectedFile=playlist[index];playlistFinished=false;sourceRevision++;updatePlaylistUI();
  flushSend();
  if(playNow&&running&&$('kind').value==='file')startFile();
  else fileStatus('siap • klik MULAI SUARA');
@@ -824,7 +952,7 @@ function setRun(on,expectedCapture=null,expectedFileEpoch=null){
    if(!running){running=true;lastBeat=performance.now();flushSend();startFile();setOutputGate();}
    else{flushSend();startFile();setOutputGate();}
   }else{
-   running=false;setOutputGate(true);flushSend();stopFile();stopTab();clearMeters();
+   mCancel("Audio STOP.");running=false;setOutputGate(true);flushSend();stopFile();stopTab();clearMeters();
    if(ctx&&ctx.state==='running')await ctx.suspend();
   }
   updateAudioInfo();
@@ -841,7 +969,7 @@ $('au').onclick=async()=>{
  finally{$('au').disabled=false;}
 };
 function sourceChanged(){
- sourceRevision++;
+ mCancel("Sumber audio berubah.");sourceRevision++;
  const t=$('kind').value==='tab';$('tab').hidden=!t;updatePlaylistUI();
  if(!t)stopTab();stopFile();if($('kind').value==='file'&&playlistFinished&&playlist.length)selectTrack(0,false);flushSend();startFile();
  if(t)notice('Pilih tab audio melalui HUBUNGKAN TAB.');
@@ -870,12 +998,12 @@ $('refreshSink').onclick=async()=>{
   if(!navigator.mediaDevices?.enumerateDevices)throw Error('Daftar output tidak tersedia. Pilih headset dari pengaturan OS.');
   const ds=await navigator.mediaDevices.enumerateDevices(),outs=ds.filter(x=>x.kind==='audiooutput'&&x.deviceId&&x.deviceId!=='default');
   $('sink').replaceChildren(el('option',{value:'',textContent:'Default sistem'}),...outs.map((d,i)=>el('option',{value:d.deviceId,textContent:d.label||'Output '+(i+1)})));
-  $('sink').value=selectedSink;if($('sink').value!==selectedSink){selectedSink='';$('sink').value='';if(ctx&&typeof ctx.setSinkId==='function')try{await ctx.setSinkId('');}catch(_){}notice('Output sebelumnya tidak ditemukan; periksa default OS.','warn');}
+  $('sink').value=selectedSink;if($('sink').value!==selectedSink){mCancel('Output sebelumnya hilang.');selectedSink='';$('sink').value='';if(ctx&&typeof ctx.setSinkId==='function')try{await ctx.setSinkId('');}catch(_){}notice('Output sebelumnya tidak ditemukan; periksa default OS.','warn');}
   else notice(outs.length?'Pilih output yang tersedia.':'Tidak ada label perangkat khusus; gunakan default sistem.');
  }catch(e){notice(e.message,'warn');}
 };
 $('sink').onchange=async()=>{
- const wanted=$('sink').value;
+ mCancel('Output berubah.');const wanted=$('sink').value;
  if(!ctx||typeof ctx.setSinkId!=='function'){
   selectedSink=wanted;if(ctx){selectedSink='';$('sink').value='';notice('Browser tidak mendukung output langsung. Pilih headset dari Windows/macOS.','warn');}
   else notice('Output akan diterapkan setelah engine dimulai jika browser mendukung.');
@@ -890,9 +1018,9 @@ $('fallbackSize').onchange=()=>{const v=+$('fallbackSize').value;if([1024,2048,4
 $('fftSize').onchange=()=>{const v=+$('fftSize').value;if([8192,16384,32768].includes(v)){fftFrames=v;resizeAnalysis();updateAudioInfo();}};
 setInterval(updateAudioInfo,500);
 window.addEventListener('pageshow',e=>{if(e.persisted)disposeAudio();});
-window.addEventListener('pagehide',()=>{running=false;setOutputGate(true);releaseFilePlayer();stopTab();if(ctx&&ctx.state!=='closed')ctx.close().catch(()=>{});ctx=null;node=null;initPromise=null;});
+window.addEventListener('pagehide',()=>{mCancel('Halaman ditutup.');running=false;setOutputGate(true);releaseFilePlayer();stopTab();if(ctx&&ctx.state!=='closed')ctx.close().catch(()=>{});ctx=null;node=null;initPromise=null;});
 
-/* ---------- diagnostik DSP V1.8 ---------- */
+/* ---------- diagnostik DSP V1.9 ---------- */
 function dspDiagnostics(){
  const issues=[],notes=[];
  if(FS!==48000)notes.push('Sample rate simulator '+FS+' Hz; firmware berjalan pada 48000 Hz. Respons filter/delay tidak identik.');
@@ -916,7 +1044,7 @@ function dspDiagnostics(){
  if(stats.faults)issues.push('DSP mendeteksi '+stats.faults+' sampel/state abnormal; output abnormal ditahan. Reset engine dan evaluasi filter.');
  if(stats.rejected)issues.push('DSP menolak '+stats.rejected+' paket parameter tidak valid.');
  if(!validDspPacket(params(),FS))issues.push('Paket parameter DSP tidak valid.');
- notes.push('Kontrak DSP browser: '+NP+' parameter dasar + matrix 2×2. Firmware V1.8: 118 dasar + 4 routing + 4 dynamics + 10 phase/FIR per kanal; 48000 Hz.');
+ notes.push('Kontrak DSP browser: '+NP+' parameter dasar + matrix 2×2. Firmware V1.9: 118 dasar + 4 routing + 4 dynamics + 10 phase/FIR per kanal; 48000 Hz.');
  notes.push('Output hard clip: '+stats.clips+' sampel. Blok DSP '+(stats.block||'n/a')+' sampel; FFT '+fftFrames+'.');
  if(stats.clips)issues.push('Output pernah melewati full scale; kurangi gain/headroom sebelum output.');
  if(20000>.49*FS)notes.push('Batas frekuensi efektif pada sample rate ini: '+Math.round(.49*FS)+' Hz.');
@@ -1188,11 +1316,153 @@ function refreshPhase(){
  $('trimRead').textContent=trim?'Δ fase '+plotText(trim.deg,1)+'° pada '+phaseFreq+' Hz\nTambah OUT 1 '+plotText(trim.d[0],3)+' ms | OUT 2 '+plotText(trim.d[1],3)+' ms':'Pilih jalur IN yang aktif menuju kedua output.';
  $('trimApply').disabled=!trim||trim.d.some((v,i)=>v+(cfg[i][72]?cfg[i][66]:0)>150);
 }
+/* ---------- Measurement UI: explicit permission, read-only mic, no monitoring ---------- */
+let mSession=null,mResult=null,mPlan=null,mCal=[],mCalName='',mStatus='Belum ada pengukuran',mChannel=0,mUndo=null;
+let mTuning={lo:40,hi:16000,cut:6,tilt:0},mVoltageForm={test:-20,measured:1,target:1};
+function mSignature(){return JSON.stringify(snap())+'|'+FS+'|'+selectedSink;}
+function mMessage(s){mStatus=s;if($('mStatus'))$('mStatus').textContent=s;}
+function mCleanup(s){
+ if(!s)return;clearTimeout(s.timer);if(s.worker){s.worker.terminate();s.worker=null;}if(s.workerURL){URL.revokeObjectURL(s.workerURL);s.workerURL=null;}for(const [src,gain] of s.refs||[]){try{src.disconnect(gain);}catch(_){}try{gain.disconnect();}catch(_){}}try{s.micNode?.disconnect();}catch(_){}try{s.work?.disconnect();}catch(_){}try{s.sink?.disconnect();}catch(_){}
+ if(s.work)s.work.port.onmessage=null;
+ if(s.stream)for(const t of s.stream.getTracks())try{t.onended=null;t.stop();}catch(_){}
+}
+function mCancel(reason='Pengukuran dihentikan'){
+ if(!mSession)return;const s=mSession;mSession=null;mCleanup(s);mMessage(reason);mRefresh();
+}
+function mFresh(){return !!mResult&&mResult.signature===mSignature()&&mResult.channel===mChannel;}
+async function mStart(){
+ if(mSession)return;
+ if(!ctx||ctx.state!=='running'||!running||engineMode!=='AudioWorklet'){mMessage('Mulai audio dalam mode AudioWorklet terlebih dahulu.');return;}
+ if(!navigator.mediaDevices?.getUserMedia){mMessage('Izin mikrofon perlu HTTPS/localhost atau konteks file yang didukung browser.');return;}
+ if(FS<32000||FS>96000){mMessage('Gunakan sample rate 32–96 kHz.');return;}
+ if(cfg[mChannel][MUTE]||!cfg[1-mChannel][MUTE]){mMessage('Aktifkan hanya OUT yang diukur; MUTE OUT pasangan dahulu.');return;}
+ if(!['pink','file','tab'].includes($('kind').value)){mMessage('Pakai pink noise atau materi broadband, bukan sine/sweep.');return;}
+ const weights=params().ch[mChannel].mix.slice();if(weights.every(x=>x===0)){mMessage('Routing OUT yang diukur tidak memiliki input aktif.');return;}
+ const s={context:ctx,channel:mChannel,signature:mSignature(),source:sourceRevision,kind:$('kind').value,cal:mCal.map(x=>x.slice()),calName:mCalName,weights,refs:[],frames:0,clips:stats.clips,faults:stats.faults};
+ mSession=s;mPlan=null;mResult=null;mUndo=null;mMessage('Meminta izin mikrofon…');mRefresh();
+ try{
+  const st=await navigator.mediaDevices.getUserMedia({audio:{channelCount:{ideal:1},echoCancellation:false,noiseSuppression:false,autoGainControl:false},video:false});
+  if(s!==mSession){for(const t of st.getTracks())t.stop();return;}
+  s.stream=st;const tr=st.getAudioTracks()[0];if(!tr)throw Error('Tidak ada track mikrofon');
+  const gs=tr.getSettings?.()||{};if(['echoCancellation','noiseSuppression','autoGainControl'].some(k=>gs[k]===true))throw Error('Nonaktifkan echo cancellation / noise suppression / AGC pada mikrofon. Browser masih mengaktifkan pemrosesan.');
+  if(ctx!==s.context||!running||ctx.state!=='running'||mSignature()!==s.signature||sourceRevision!==s.source)throw Error('Pengaturan berubah saat meminta izin');
+  tr.onended=()=>{if(mSession===s)mCancel('Mikrofon terputus.');};
+  s.micNode=ctx.createMediaStreamSource(st);
+  s.work=new AudioWorkletNode(ctx,'dlms-measure',{numberOfInputs:2,numberOfOutputs:1,channelCount:1,channelCountMode:'explicit',outputChannelCount:[1],processorOptions:{seconds:6}});
+  s.sink=ctx.createGain();s.sink.gain.value=0;
+  s.work.onprocessorerror=()=>{if(mSession===s)mCancel('Measurement Worklet error; DSP utama tetap berjalan.');};
+  s.work.port.onmessage=e=>{
+   if(s!==mSession)return;
+   if(!running||ctx!==s.context||mSignature()!==s.signature||sourceRevision!==s.source||(stats.clips!==s.clips||stats.faults!==s.faults)){mCancel('Pengukuran dibatalkan: DSP/sumber berubah atau terjadi clip.');return;}
+   const d=e.data;
+   if(d.progress!==undefined){mMessage('Mengukur… '+Math.round(d.progress*100)+'% • mikrofon tidak masuk output');return;}
+   if(d.x&&d.y){
+    s.captured=true;mCleanup(s);mCompute(s,d.x,d.y);
+   }
+  };
+  // Actual pre-OUT matrix reference from processed IN1/IN2, same fixed weights as DSP.
+  for(let i=0;i<2;i++)if(s.weights[i]>0){const src=an[i+2],g=ctx.createGain();g.gain.value=s.weights[i];s.refs.push([src,g]);src.connect(g);g.connect(s.work,0,0);}
+  s.micNode.connect(s.work,0,1);s.work.connect(s.sink);s.sink.connect(ctx.destination);
+  s.timer=setTimeout(()=>{if(mSession===s)mCancel('Timeout pengukuran. Periksa izin, tab aktif, dan engine.');},15000);
+  mMessage('Mengukur 6 detik… pertahankan setelan dan level fisik.');
+ }catch(e){if(mSession===s){mSession=null;mCleanup(s);mMessage('Ukur gagal: '+e.message);mRefresh();}}
+}
+function mWorkerSource(){
+ const f=[mDb,mPow2,mFFT,mLevel,mDelay,mCalAt,mAnalyze];
+ // Use named constants for arrow helpers and declarations for the remaining functions.
+ return 'const GF='+JSON.stringify(GF)+';const mDb='+f[0].toString()+';const mPow2='+f[1].toString()+';'+f.slice(2).map(String).join('\n')+'\nonmessage=e=>{try{const d=e.data;postMessage({result:mAnalyze(d.x,d.y,d.fs,d.cal)});}catch(e){postMessage({error:e.message});}};';
+}
+function mCompute(s,x,y){
+ mMessage('Menghitung transfer function…');mRefresh();
+ const finish=(res,error)=>{
+  if(mSession!==s)return;mSession=null;mCleanup(s);
+  try{
+   if(error)throw Error(error);
+   if(ctx!==s.context||!running||mSignature()!==s.signature||sourceRevision!==s.source)throw Error('Konfigurasi berubah setelah capture');
+   mResult={...res,signature:s.signature,channel:s.channel,calName:s.calName};
+   mMessage('Pengukuran selesai • '+res.bands.filter(b=>b.db!==null).length+' / 31 band valid.');
+  }catch(e){mMessage('Ukur gagal: '+e.message);}mRefresh();
+ };
+ if(typeof Worker==='function'){
+  try{
+   s.workerURL=URL.createObjectURL(new Blob([mWorkerSource()],{type:'text/javascript'}));
+   s.worker=new Worker(s.workerURL);s.worker.onmessage=e=>finish(e.data.result,e.data.error);s.worker.onerror=()=>finish(null,'Worker analisis gagal; periksa kompatibilitas browser.');
+   s.timer=setTimeout(()=>finish(null,'Timeout analisis'),20000);
+   s.worker.postMessage({x,y,fs:s.context.sampleRate,cal:s.cal},[x.buffer,y.buffer]);return;
+  }catch(e){if(s.worker){s.worker.terminate();s.worker=null;}if(s.workerURL){URL.revokeObjectURL(s.workerURL);s.workerURL=null;}clearTimeout(s.timer);if(!x.byteLength||!y.byteLength){finish(null,'Worker gagal setelah transfer data');return;}}
+ }
+ mMessage('Worker tidak tersedia; menghitung di UI (mungkin terhenti sebentar).');
+ s.timer=setTimeout(()=>{if(mSession!==s)return;try{finish(mAnalyze(x,y,s.context.sampleRate,s.cal));}catch(e){finish(null,e.message);}},20);
+}
+function mPreview(){
+ if(!mFresh()){mMessage('Pengukuran tidak cocok dengan konfigurasi saat ini; ukur ulang.');return;}
+ try{const v=cfg[mChannel],base=GF.map((f,i)=>v[G_ON]?v[G0+i]:0);mPlan=mEqPlan(mResult,base,mTuning.lo,mTuning.hi,mTuning.cut,mTuning.tilt);mMessage('Preview saja; gain belum berubah. Simpan preset sebelum apply.');mRefresh();}
+ catch(e){mPlan=null;mMessage(e.message);mRefresh();}
+}
+function mApply(){
+ if(!mPlan||!mFresh()||mSession||!mPlan.changes.some(x=>x<-.01)){mMessage('Tidak ada koreksi valid. Ukur dan preview ulang.');return;}
+ if(running){mMessage('STOP SUARA terlebih dahulu sebelum menerapkan koreksi.');return;}
+ const c=mChannel,v=cfg[c];mUndo={channel:c,on:v[G_ON],gains:GF.map((_,i)=>v[G0+i]),after:null};
+ for(let i=0;i<31;i++)setF(c,G0+i,mPlan.gains[i]);setF(c,G_ON,1);
+ mUndo.after=mSignature();mPlan=null;changed();render();mMessage('Koreksi diterapkan. Mulai pada volume rendah dan ukur ulang untuk verifikasi.');mRefresh();
+}
+function mRevert(){
+ if(!mUndo||mUndo.after!==mSignature()||running){mMessage('Undo hanya jika STOP dan konfigurasi belum berubah setelah apply.');return;}
+ const v=mUndo;for(let i=0;i<31;i++)setF(v.channel,G0+i,v.gains[i]);setF(v.channel,G_ON,v.on);mUndo=null;mPlan=null;changed();render();mMessage('EQ sebelum Auto EQ dipulihkan.');mRefresh();
+}
+function mExport(){
+ if(!mResult)return;const {signature,...r}=mResult;const out={schema:'zura-dlms-measurement-v1',...r,plan:mPlan?{...mPlan}:null,notes:'Pre-OUT routing reference to microphone; output DSP and acoustic path included. Relative measurement; dBFS not SPL.'};
+ const url=URL.createObjectURL(new Blob([JSON.stringify(out,null,2)],{type:'application/json'}));const a=el('a',{href:url,download:'ZURA-DLMS-measurement.json'});a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+}
+function mDraw(){
+ const cv=$('mGraph');if(!cv)return;const g=cv.getContext('2d'),W=cv.width,H=cv.height;
+ g.clearRect(0,0,W,H);g.fillStyle='#080d14';g.fillRect(0,0,W,H);
+ const rows=mResult?.bands.filter(b=>b.db!==null)||[],anchor=mPlan?.anchor??MED(rows.map(b=>b.db))??0;
+ const ys=[...rows.map(b=>b.db-anchor),...(mPlan?.rows.map(b=>b.predicted-anchor)||[])],range=Math.max(12,Math.min(60,Math.ceil(Math.max(0,...ys.map(Math.abs))/6)*6));
+ const x=f=>44+Math.log(f/20)/Math.log(1000)*(W-55),y=d=>9+(range-d)/(2*range)*(H-36);
+ g.font='11px monospace';g.fillStyle='#91a0b3';g.strokeStyle='#253043';g.lineWidth=1;
+ for(const f of [20,50,100,200,500,1000,2000,5000,10000,20000]){g.beginPath();g.moveTo(x(f),8);g.lineTo(x(f),H-25);g.stroke();g.fillText(f>=1000?f/1000+'k':f,x(f)-7,H-9);}
+ for(let d=-range;d<=range;d+=range/2){g.beginPath();g.moveTo(43,y(d));g.lineTo(W-8,y(d));g.stroke();g.fillText(d.toFixed(0),5,y(d)+3);}
+ const plot=(a,key,color)=>{g.strokeStyle=color;g.lineWidth=2;g.beginPath();let open=false;for(const b of a){if(b[key]===null){open=false;continue;}const yy=y(Math.max(-range,Math.min(range,b[key]-anchor)));if(open)g.lineTo(x(b.f),yy);else{g.moveTo(x(b.f),yy);open=true;}}g.stroke();};
+ if(mResult)plot(mResult.bands,'db','#38bdf8');
+ if(mPlan){plot(mPlan.rows,'predicted','#4ade80');plot(mPlan.rows,'target','#fbbf24');}
+}
+let mTableNode=null,mTableResult=null;
+function mRefresh(){
+ if(tab!==7||!$('mStatus'))return;
+ $('mStatus').textContent=mStatus;$('mStart').disabled=!!mSession;$('mCancel').disabled=!mSession;
+ const r=mResult,p=mPlan,valid=mFresh();
+ $('mRead').textContent=r?'OUT '+(r.channel+1)+' • '+r.frames+' FFT windows • '+(r.fs/r.n).toFixed(2)+' Hz/bin\nRef '+r.ref.rms.toFixed(1)+' dBFS RMS / peak '+r.ref.peak.toFixed(1)+' dBFS; mic '+r.mic.rms.toFixed(1)+' dBFS RMS / peak '+r.mic.peak.toFixed(1)+' dBFS\nRelative lag '+r.delay.ms.toFixed(2)+' ms (I/O + ruang; bukan latency DSP murni) • '+(r.calibrated?'Mic response correction: '+r.calName:'Mic belum dikalibrasi')+(valid?'':' • DATA HISTORIS: ukur ulang sebelum Auto EQ'):'Belum ada hasil. Mic dBFS bukan dB SPL.';
+ $('mPlanRead').textContent=p?'Preview '+p.rows.length+' band • prediksi maksimum cut '+p.maxCut.toFixed(2)+' dB (grid model) • '+p.changes.filter(v=>v<-.01).length+' fader berubah. Biru: terukur; hijau: prediksi; kuning: target.':'Biru: respons terukur, relatif terhadap level median/target.';
+ $('mPreview').disabled=!valid||!!mSession;$('mApply').disabled=!valid||!p||!p.changes.some(x=>x<-.01)||running||!!mSession;$('mUndo').disabled=!mUndo||running||mUndo.after!==mSignature();$('mExport').disabled=!r;
+ $('mCalLabel').textContent=mCalName||'Tanpa koreksi mic';
+ const tbl=$('mData');if(tbl&&(tbl!==mTableNode||r!==mTableResult)){mTableNode=tbl;mTableResult=r;tbl.replaceChildren(el('tr',{},...['Hz band','H1 (dB)','Koherensi','Phase total (°)','Bin fase (Hz)'].map(t=>el('th',{textContent:t}))),...(r?.bands||[]).map(b=>el('tr',{},...[b.f,b.db===null?'—':b.db.toFixed(2),b.db===null?'—':b.coh.toFixed(2),b.phaseTotal===null?'—':b.phaseTotal.toFixed(1),b.phaseHz===null?'—':b.phaseHz.toFixed(1)].map(t=>el('td',{textContent:String(t)})))));}
+
+ mDraw();
+}
+function mVoltageRead(){
+ const v=mVoltage(mVoltageForm.test,mVoltageForm.measured,mVoltageForm.target);if($('mVRead'))$('mVRead').textContent=v?(v.valid?'Threshold ekuivalen '+v.db.toFixed(2)+' dBFS / skala ZURA '+v.threshold.toFixed(2)+' dB.':'Di luar rentang digital −60..0 dBFS.'): 'Isi nilai valid.';
+}
+function mView(){
+ const sel=el('select',{ariaLabel:'Measurement output'},...['OUT 1','OUT 2'].map((n,i)=>el('option',{value:i,textContent:n})));sel.value=mChannel;sel.onchange=()=>{mCancel('Kanal ukur diganti');mChannel=+sel.value;mPlan=null;mRefresh();};
+ const f=el('input',{type:'file',accept:'.txt,.csv',ariaLabel:'File kalibrasi mikrofon'});f.onchange=async()=>{try{const file=f.files?.[0];if(!file)return;if(file.size>300000)throw Error('File kalibrasi terlalu besar');const a=mCalibration(await file.text());mCancel('Kalibrasi diganti');mCal=a;mCalName=file.name;mResult=null;mPlan=null;mMessage('Kurva deviasi mic dimuat. Ukur ulang.');mRefresh();}catch(e){mMessage(e.message);}};
+ const num=(o,key,label,min,max,step,cb)=>{const e=el('input',{type:'number',min,max,step,value:o[key],ariaLabel:label});e.onchange=()=>{const n=+e.value;if(e.value!==''&&Number.isFinite(n))o[key]=clamp(n,min,max);e.value=o[key];cb();};return field(label,e);};
+ const tune=()=>{mPlan=null;mRefresh();};
+ return [el('h3',{textContent:'Measurement & Calibration'}),el('div',{className:'mut',textContent:'Referensi matrix sebelum DSP OUT → DSP OUT → speaker → mikrofon. Mikrofon tidak diteruskan ke speaker dan tidak direkam sebagai file audio. Izin diminta hanya saat ukur. Mulai dengan volume fisik rendah; gunakan satu speaker dan pink noise/file broadband. Mute OUT lain.'}),
+ el('div',{className:'row'},field('Output diukur',sel),el('button',{id:'mStart',textContent:'UKUR 6 DETIK',onclick:mStart}),el('button',{id:'mCancel',textContent:'BATAL UKUR',onclick:()=>mCancel()}),el('button',{id:'mExport',textContent:'EXPORT DATA JSON',onclick:mExport})),
+ el('div',{id:'mStatus',role:'status',style:'color:#38bdf8',textContent:mStatus}),el('div',{className:'row'},field('Kalibrasi deviasi mic (Hz dB)',f),el('button',{textContent:'Reset kalibrasi',onclick:()=>{mCancel();mCal=[];mCalName='';mResult=null;mPlan=null;mRefresh();}})),el('div',{id:'mCalLabel',className:'mut'}),el('div',{id:'mRead',className:'mut',style:'white-space:pre-line;line-height:1.6'}),
+ phaseCanvas('mGraph'),el('div',{id:'mPlanRead',className:'mut'}),el('details',{},el('summary',{textContent:'Data 31 band • magnitude, koherensi & phase'}),el('div',{className:'mut',textContent:'Phase total wrapped pada bin terdekat, termasuk lag sistem; bukan phase mic terkalibrasi. Band null tidak digunakan untuk Auto EQ.'}),el('table',{id:'mData',style:'width:100%'})),el('h3',{textContent:'Auto EQ — koreksi cut-only'}),
+ el('div',{className:'grid2'},num(mTuning,'lo','Batas bawah (Hz)',20,18000,1,tune),num(mTuning,'hi','Batas atas (Hz)',21,20000,1,tune),num(mTuning,'cut','Cut maksimum (dB)',1,6,.5,tune),num(mTuning,'tilt','Target slope (dB/oct)',-3,3,.1,tune)),
+ el('div',{className:'row'},el('button',{textContent:'SUBWOOFER 35–120 Hz',onclick:()=>{mTuning.lo=35;mTuning.hi=120;mTuning.tilt=0;mPlan=null;render();}}),el('button',{textContent:'FULLRANGE 40–16k',onclick:()=>{mTuning.lo=40;mTuning.hi=16000;mTuning.tilt=0;mPlan=null;render();}}),el('button',{id:'mPreview',textContent:'PREVIEW EQ',onclick:mPreview}),el('button',{id:'mApply',textContent:'APPLY EQ (STOP)',onclick:mApply}),el('button',{id:'mUndo',textContent:'UNDO EQ',onclick:mRevert})),
+ el('div',{className:'mut',textContent:'Minimal 4 band koheren dalam rentang. Model fit EQ31 Q 4.32; hanya cut, tidak mengangkat null. Apply menggantikan gain EQ31 jika sebelumnya OFF; jika ON, tambahkan cut pada gain aktif. STOP dulu. Prediksi bukan pengukuran kedua. Ulangi pengukuran setelah apply.'}),
+ el('h3',{textContent:'Limiter voltage reference (kalkulator)'}),el('div',{className:'grid2'},num(mVoltageForm,'test','Level acuan dBFS',-60,0,.1,mVoltageRead),num(mVoltageForm,'measured','Tegangan RMS terukur (V)',.001,1000,.001,mVoltageRead),num(mVoltageForm,'target','Tegangan RMS target (V)',.001,1000,.001,mVoltageRead)),el('div',{id:'mVRead',className:'mut'}),el('div',{className:'mut',textContent:'Hanya konversi rasio tegangan pada kondisi linear; input angka hasil kalibrasi eksternal, bukan pengukuran otomatis. RMS voltage tidak sama dengan sample peak, bukan penentuan batas aman speaker, dan tidak diterapkan otomatis.'})];
+}
+
 function render(){
  binds=[];gfaders=[];slides=[];delays=[];dynBinds=[];
  $('gt').textContent='Spektrum '+NM[ch];$('gt').style.color=CH[ch];
  [0,1,2,3].forEach(n=>$('s'+n).className=n===ch?'on':'');
- [0,1,2,3,4,5,6].forEach(n=>$('t'+n).className=n===tab?'on':'');
+ [0,1,2,3,4,5,6,7].forEach(n=>$('t'+n).className=n===tab?'on':'');
  $('bands').replaceChildren(...[...Array(15).keys()].map(b=>el('button',{textContent:b+1,className:b===band?'on':'',onclick:()=>{band=b;render();}})));
  const o=6+band*4,q=m=>()=>{cfg[ch][o+3]=fix(o+3,cfg[ch][o+3]*m);changed();};
  $('bandctl').replaceChildren(field('Tipe band '+(band+1),control(o)),field('Frekuensi (Hz)',control(o+1)),field('Gain (dB)',control(o+2)),field('Q',control(o+3)),
@@ -1204,6 +1474,7 @@ function render(){
    ...[...Array(15).keys()].map(b=>el('tr',{},el('td',{textContent:b+1}),...[0,1,2,3].map(k=>el('td',{},control(6+b*4+k)))))));
  }else if(tab===5)ed.replaceChildren(...presetView());
  else if(tab===6)ed.replaceChildren(...phaseView());
+ else if(tab===7)ed.replaceChildren(...mView());
  else if(tab===3)ed.replaceChildren(...geqView());
  else if(tab===4)ed.replaceChildren(...compView());
  else{
@@ -1213,7 +1484,7 @@ function render(){
   ed.replaceChildren(chHead(tab===1?'Crossover':'Delay & limiter'),el('div',{className:'grid2'},...(tab===1?[xbox('High-pass',true,[1,70,2]),xbox('Low-pass',false,[3,71,4])]
    :[delayView(),limiterView(),box('Gain output (dB)',[73,67])])));
  }
- sync();
+ sync();if(tab===7){mRefresh();mVoltageRead();}
 }
 const chHead=(title,on)=>el('div',{className:'row'},el('h3',{textContent:title+' '+NM[ch],style:'margin:0;color:'+CH[ch]}),
  ...ORD.map(n=>el('button',{textContent:NM[n],className:ch===n?'on':'',onclick:()=>pick(n)})),
@@ -1332,10 +1603,10 @@ function sync(){
   {const v=cfg[s.c];const on=s.c===ch;s.root.classList.toggle('sel',on);s.root.style.borderColor=on?CH[s.c]:'';s.root.style.borderTopColor=CH[s.c];s.root.style.boxShadow=on?'0 0 0 1px '+CH[s.c]+' inset':'';s.root.firstChild.style.color=on?CH[s.c]:'';s.mark.hidden=!v[74];s.mark.style.bottom=pos(v[68])+'%';s.lim.textContent=v[74]?'LIMIT':'LIM OFF';}
  }
 }
-let syncFrame=0;function changed(){send();if(!syncFrame)syncFrame=requestAnimationFrame(()=>{syncFrame=0;sync();draw();});}
+let syncFrame=0;function changed(){mCancel("Parameter DSP berubah; ukur ulang.");send();if(tab===7)mRefresh();if(!syncFrame)syncFrame=requestAnimationFrame(()=>{syncFrame=0;sync();draw();});}
 function pick(c){if(c!==ch){ch=c;render();}draw();}
 [0,1,2,3].forEach(n=>$('s'+n).onclick=()=>pick(n));
-[0,1,2,3,4,5,6].forEach(n=>$('t'+n).onclick=()=>{tab=n;render();});
+[0,1,2,3,4,5,6,7].forEach(n=>$('t'+n).onclick=()=>{tab=n;render();});
 
 /* ---------- preset ---------- */
 const mem={};let storageWarning=false;
@@ -1396,7 +1667,7 @@ function apply(s){
   if(!Array.isArray(s.routing)||s.routing.length!==2||!s.routing.every(row=>Array.isArray(row)&&row.length===2&&row.every(x=>x&&typeof x.on==='boolean'&&Number.isFinite(x.db)&&x.db>=-60&&x.db<=0)))throw Error('Matrix routing preset rusak');
   routes=s.routing.map(row=>row.map(x=>({on:x.on,db:x.db})));
  }
- for(let c=0;c<4;c++)cfg[c].splice(0,NP,...next[c]);
+ mCancel("Preset berubah.");for(let c=0;c<4;c++)cfg[c].splice(0,NP,...next[c]);
  phaseSettings=nextPhase;firCache.clear();dynamics=nextDynamics;routing=routes;for(let c=0;c<2;c++){const a=routing[c];cfg[c][0]=a[0].on&&!a[1].on?0:a[1].on&&!a[0].on?1:2;}curveCache.clear();
 }
 function save(n){if(active<0)before=JSON.stringify(snap());sset('q'+n,JSON.stringify(snap()));sset('lastq',n);slot=n;active=n;say('Tersimpan P'+(n+1)+(storageWarning?' (sesi ini; export JSON untuk backup)':''));}
