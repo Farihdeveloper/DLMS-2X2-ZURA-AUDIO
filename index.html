@@ -124,7 +124,7 @@ header{border-bottom:2px solid #22b9cd}button.on,.module-tabs button.on{backgrou
 <div id="presetToast" class="preset-toast" hidden><div><strong id="presetToastTitle"></strong><div id="presetToastText" role="status" aria-live="polite" aria-atomic="true"></div></div><button id="presetToastClose" aria-label="Tutup notifikasi preset">×</button></div>
 <div class="wrap">
 <header class="row">
- <strong style="color:#38bdf8;font-size:14px">DLMS MINI DSP 2x2 ZURA AUDIO <small style="color:#94a3b8">V3.2 • PROFESSIONAL EDITION</small></strong>
+ <strong style="color:#38bdf8;font-size:14px">DLMS MINI DSP 2x2 ZURA AUDIO <small style="color:#94a3b8">V3.3 • PROFESSIONAL EDITION</small></strong>
  <div class="row" id="pre"></div>
  <div class="v3-toolbar"><label>Workspace <select id="v3Mode" aria-label="Mode workspace"><option value="advanced">Advanced</option><option value="basic">Basic</option></select></label><button id="tuneLock" aria-pressed="false" title="Kunci kontrol tuning; transport tetap tersedia">LOCK TUNING</button></div>
  <span id="presetState" class="preset-state" role="status">FLAT / DEFAULT</span>
@@ -2642,4 +2642,8 @@ for(const [p,t] of tabs){const b=document.createElement('button');b.type='button
 show('mix');
 })();
 </script>
+<style id="meterfix33">
+.strip{container-type:inline-size}
+.strip .lv,.strip .rms-read,.strip .hold-read,.strip .headroom-read,.strip .lv~.mut{display:block;flex:none;width:100%;box-sizing:border-box;height:18px;line-height:18px;padding-top:0!important;padding-bottom:0!important;white-space:nowrap!important;overflow:hidden;overflow-wrap:normal!important;text-align:center;font-variant-numeric:tabular-nums;letter-spacing:0;font-size:11px!important;font-size:min(11px,10cqi)!important}
+</style>
 </body></html>
