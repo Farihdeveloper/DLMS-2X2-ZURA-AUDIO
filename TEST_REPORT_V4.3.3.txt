@@ -1,0 +1,149 @@
+ZURA AUDIO DLMS MINI 2x2 — V4.3.3 CLEAN METERING TEST REPORT
+26 Desember 2026
+RESULT: 11/11 virtual regression suites PASS.
+- Actual parsed DOM and source checks: no clip/headroom popup, alert
+  threshold, warning function, episode timers/state or related CSS.
+- Inject modeled clip sample counts and high pre-limiter level:
+  live HR and CLIP strip indicators update, System & Diagnostics
+  totals and channel-specific counts update, no notification appears.
+  Stale legacy headroom preference is ignored.
+- DSP source exactly unchanged, SHA256 42bfbae7a7ae6ae20b648b475ab1104855b9406c6621a8db2453c4246232025a.
+- Native Playwright test updated to verify warning absence and retained
+  diagnostics at 320,390,600,768,960,1440,1920 px. Browser launch failed:
+  /usr/lib/chromium/chromium not found. Actual browser geometry,
+  physical audio, latency, capture and PWA runtime not validated.
+- All test script and service worker syntax checked; standalone/PWA
+  index parity except manifest link; package CRC and byte parity checked.
+- Virtual DSP/DOM tests use controlled doubles and synthetic signals.
+
+VIRTUAL TEST OUTPUT
+
+=== test_core.cjs ===
+PASS inline JavaScript syntax; 118 parameter contract
+PASS stereo routing L/R; default gain
+PASS mono sum and routing smoothing
+PASS matrix independent levels, no normalization, both off
+PASS invalid matrix packet rejected atomically
+PASS mute and polarity
+PASS large delay at firmware bounds
+PASS invalid packet rejected; valid previous settings persist
+PASS nonfinite sample recovery
+PASS peak limiting and compressor knee 0 remain finite
+PASS all 54 biquads per channel, coefficient/routing churn
+PASS stop clears output; source switch and restart finite
+  cutoff cases 270 worst |error| dB 0.0000000029
+PASS 270 calibrated crossover points: BW, LR, Bessel; both HP/LP; 44.1/48/96 kHz
+PASS PEQ gain center, shelf midpoint and precise control steps
+PASS fractional delay cubic taps reproduce DC and affine ramps, exact integer and max bounds
+PASS internal float headroom preserved and output clipping counted only at final stage
+PASS filter removal prunes inactive slots after ramp, no sample faults
+PASS classic peak no added delay; look-ahead sample alignment and pre-transient attenuation
+  TP estimate example: sample peak 0.321958 4x output 0.445675
+PASS 4x interpolated peak detects intersample peaks and maintains margin on technical sine sequence
+PASS RMS limiter settles to target and peak ceiling holds during burst; RMS compressor settles independently
+PASS pair-aligned added latency (both stages), disabled limiter bypass and valid packet bounds
+PASS advanced modes/preset churn and nonfinite recovery; bounded sample peaks
+  4x FIR magnitude 0..0.46 Fs worst error 0.204913 dB
+PASS TP FIR calibration sweep (24 taps, 3 phases) and topology fade-out/fade-in
+  FIR symmetric impulse max error 0.000000000000
+PASS FIR linear-phase impulse, DC gain, Nyquist gain, all tap choices/sample rates
+  all-pass mag worst error 2.579e-11 dB
+PASS FIR actual 3-band gain response, all-pass unity and group delay at center
+PASS phase model matches actual FIR + fractional delay + all-pass impulse Fourier transform
+PASS FIR pair latency alignment, actual impulse timing, phase trim and distance assistant
+PASS FIR same-delay gain ramp, paired topology fade and invalid kernel rejection
+28 core checks passed.
+
+=== test_lifecycle.cjs ===
+PASS V2.1.1 strict parsed markup startup, renamed summary/legend, independent spectrum refresh, collapsed/reopen, FFT read and canvas error isolation
+PASS playlist reorder preserves active file, media node, Blob URL, seek position and epoch
+PASS unified manager: 8 top modules, three sections, direct library import, invalid and duplicate rejection, rename, stored export, stale preview, 24 limit, quick active state undo
+PASS V2.1 preset state: exact defaults, manual/no-op edits, quick/named activation, rename, live reset/delete refusal, flat reset preserving stored preset, active named deletion, session warning
+PASS all preset notifications: save/load/export/import/delete, named library, errors, session fallback, confirmation, persistent status, dismiss
+PASS professional lifecycle: two named measurement points, actual mic ID, multi-position EQ, manual SPL offset, template preview/STOP/apply/undo, named local profile persistence and economy UI
+PASS measurement lifecycle: explicit mic permission, denial, late grant release, mute guard, silent sink, matrix reference, STOP cleanup, result, preview without changes, apply only STOP, undo, dynamics reduction rejection
+PASS V2.3 budget UI: window vs cumulative, warning, diagnostic pole radius, no preset/DSP changes
+PASS V2.1: seek, meter RMS/hold/headroom, dBFS only, no parameter change, peak reset, graph size, dedup, stalled heartbeat and processor error latch, manual reset
+PASS fixed dBFS threshold number and slider bounds, edits/blank input/sync, legacy snapshots and DSP packet identity, all four channels
+PASS variable GEQ: 31 bands, ±6/12/18/24 and manual range, clamp visual only, preset/DSP identity, invalid entry, drag, keyboard, double click, exact numeric, persistence and storage fallback
+PASS V2.4 virtual bridge: 136-field profile, mono gain hardware quantization, unsupported 513 FIR rejection, no mutation
+PASS V2.5 virtual lifecycle: generator level UI, clip telemetry, bounded log/counter baseline, stale timeout ignored, expiry STOP/suspend, new test revision, guard requires reset, no preset mutation
+PASS V3.0 library backup preview and merge, duplicate rejection, search, unchanged active snapshot
+PASS V3.0 lifecycle: advanced controls STOP, old preset migration, malformed preset reject, hardware export guard, advanced copy/undo, tuning lock & basic mode, worksheet, RTA empty state, white generator
+PASS V4 UI mocks: source error fail-silent, append no restart, sink loss STOP, strict presets, V3 migration, extra controls/deep snapshots, compressor link+undo, routing normalize, ACK, adaptive visual, spectrogram, locked emergency mute/STOP
+PASS V2.2 workspace: independent pair links, no auto-copy, UI edits, scope and isolation, paste two-step/cancellation, full processing copy, stopped undo/redo/A/B, mute preservation, preset storage, redo branch and 48-state cap, live guards
+PASS mocked lifecycle: UI init, serialized start, output selection, no monitor controls, unity/stop gate, large MP3/WAV Blob path without full read, playlist auto-next/prev/selection/repeat/end/restart and stale-event guards, system diagnostics, source switch, phase/FIR and dynamics preset migration/rejection, matrix preset atomicity, full-strip selection and non-jumping fader, diagnostics, graph, repeated stop/start, reset
+
+=== test_measurement.cjs ===
+PASS FFT roundtrip
+  delay samples 1234 valid bands 31 max H1 gain error dB 0.008822 ref rms -23.180
+  phase residual max degrees 0.1042
+PASS six-second dual channel transfer, positive lag, level, coherence and calibration at 48 kHz
+  fs 44100 lag -345 valid bands 31
+  fs 96000 lag 5900 valid bands 30
+PASS signed negative lag and varied sample rate
+PASS reject silence, clipping, incoherent noise, and narrowband ambiguity
+PASS strict microphone correction, interpolation and range
+  fit RMSE before/after 1.732 0.339 max cut 5.4641
+PASS bounded cut-only actual EQ31 fit improves model for measured response
+PASS virtual voltage conversion, valid and invalid targets
+PASS actual measurement worklet: synchronized capture, silence output, ends after requested frames
+PASS worker analysis source executes with isolated worker globals
+9 measurement checks passed.
+
+=== test_performance.cjs ===
+PASS 120000 FIR samples exactly equal to V2.2 including all tap sizes, paired delay changes, rapid coefficient edits, topology fades and reset.
+PASS 216 SOS endpoint checks; max relative error 7.105427357601002e-15 vs analytic symmetric numerator.
+PASS budget timing active-only, 1/4 sampling, lifetime peak/over, no timer, STOP windows preserve totals.
+PASS recursive tiny-state cleanup; no subnormal tail retained.
+BENCH host median 7 runs x 160000 samples, 513 taps: V2.2 75.88 ms, V2.3 65.12 ms; 14.2% time difference (positive=less time); not real-time device latency.
+
+=== test_precision.cjs ===
+PASS RMS digital: exact window energy / sample count vs actual output; independent of RMS detector, reset, silence
+PASS digital headroom and clipping: PK > full scale, actual OUT RMS <=0 dBFS; post-dynamics nonfinite fail-silent and recovery
+PASS extended numeric stress: 691200 frames at 44.1/48/96 kHz, no nonfinite samples or rejected valid packets; not realtime scheduling
+
+=== test_professional.cjs ===
+PASS multi-position median: even/odd, latest duplicate, same configuration only
+PASS coverage and coherence, mic identity and calibration guard
+PASS before/after actual comparison with same position, different DSP, common bands
+PASS manual SPL offset and bounds
+PASS four templates preserve input, gains, mute, limiter, FIR, AP, delays and all other controls
+PASS work estimate actual active filters, FIR coefficient pairs and TP modes
+PASS fast steady FIR retains history and bit-identical V1.9 output including transitions
+PASS worklet timing sampling reports budget, does not change output
+8 professional checks passed.
+
+=== test_protection.cjs ===
+PASS generator: 44.1/48/96 kHz, default -30 dBFS, min/max clamp, level ramp, independent pink & sweep peak bound, exact 120 s frame cap (boundary simulated), expired rev cannot restart
+PASS independent OUT clipping counters, sum, lifetime across report reset
+PASS fault guard: intermittent recovery, 256 consecutive invalid frames, both OUT silence, latch survives source change, fresh core required
+
+=== test_v3_professional.cjs ===
+PASS V3.0 3 sample rates: bit-identical disabled/legacy advanced packet, gate attenuation/reopen/independent channel, dynamic band cut center/low/outside band, invalid packet reject, white noise bounded/timeout
+PASS V3.0 calibration worksheet arithmetic/invalid input, arrival preview and bounds, octave integration synthetic bin and bass range; no hardware measurements
+
+=== test_v41_unified.cjs ===
+PASS 5 mobile nav destinations, module memory, Basic mode, ARIA state, no tuning mutation
+PASS opt-in draft, quick slot unaffected, restore keeps mute and STOP, conflict detection, explicit discard/reset
+PASS wake-lock opt-in, STOP release and late acquisition cancellation
+PASS explicit 40ms fade scheduling, immediate panic during fade, final STOP/gate/mute and suspend
+PASS V4.3.3 no clip/headroom popup or threshold anywhere; HR/CLIP meter and cumulative hard clip telemetry stay active, including stale preference
+PASS clip counters and pre-limiter headroom/channel rename; RTA bars, numeric fallback, shared FFT, hold/speed, reset on FFT and STOP, unchanged DSP
+
+=== test_v43_stability.cjs ===
+PASS actual startup with legacy stale draft and active quick preset
+PASS actual startup with legacy stale draft and FLAT
+PASS explicit Claude copy without apply/overwrite; validated restore keeps mute, lastq and STOP
+PASS OFF/pagehide guard, re-enable preserves draft, cross-tab pause/preference, storage failure, FLAT, invalid/empty data
+PASS audio-clock zero deadline, bounded STOP, immediate panic, sink switch mid-fade and reset/restart
+PASS hidden mixer DOM skip, independent peak/headroom/energy update, visible LED delta rendering
+PASS clean source layout DOM hierarchy, removed shortcuts, preview video-only attach/cleanup, header emergency STOP
+
+=== test_v4_virtual.cjs ===
+PASS V4 DSP @ 44100 Hz: legacy exact parity, 1025 impulse and pair alignment, 3 cut bands, rejection, stereo compressor IN/OUT link
+PASS V4 DSP @ 48000 Hz: legacy exact parity, 1025 impulse and pair alignment, 3 cut bands, rejection, stereo compressor IN/OUT link
+PASS V4 DSP @ 96000 Hz: legacy exact parity, 1025 impulse and pair alignment, 3 cut bands, rejection, stereo compressor IN/OUT link
+PASS V4 DSP @ 192000 Hz: legacy exact parity, 1025 impulse and pair alignment, 3 cut bands, rejection, stereo compressor IN/OUT link
+PASS worklet configuration revision ACK/reject and rejected packet cannot switch test source
+PASS 25,600-frame 192 kHz high-load finite stress: 4×1025 FIR, 12 DEQ bands, 4 gates, linked compressor IN/OUT, 4x TP mode; not realtime benchmark
