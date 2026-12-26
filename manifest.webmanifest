@@ -1,12 +1,12 @@
 {
-  "name": "DLMS Mini DSP 2x2 ZURA AUDIO V3.0",
+  "name": "DLMS Mini DSP 2x2 ZURA AUDIO V4.3.3 Clean Metering",
   "short_name": "ZURA AUDIO",
   "id": "./",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
-  "background_color": "#090c10",
-  "theme_color": "#090c10",
+  "background_color": "#080e15",
+  "theme_color": "#080e15",
   "lang": "id",
   "icons": [
     {

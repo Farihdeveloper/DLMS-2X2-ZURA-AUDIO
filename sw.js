@@ -1,6 +1,6 @@
 // Scope-specific cache prevents one deployment deleting another app's data.
 const prefix='zura-dlms-'+self.registration.scope+'-';
-const CACHE=prefix+'v3.0-professional-v34';
+const CACHE=prefix+'v4.3.3-clean-metering-v433';
 const FILES=['./index.html','./manifest.webmanifest','./icon-192.png','./icon-512.png'];
 self.addEventListener('install',event=>event.waitUntil(caches.open(CACHE).then(c=>c.addAll(FILES)).then(()=>self.skipWaiting())));
 self.addEventListener('activate',event=>event.waitUntil(caches.keys().then(keys=>Promise.all(keys.filter(k=>k.startsWith(prefix)&&k!==CACHE).map(k=>caches.delete(k)))).then(()=>self.clients.claim())));
