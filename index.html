@@ -1,6 +1,6 @@
 <!DOCTYPE html>
 <html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>DLMS Mini DSP 2x2 ZURA AUDIO — Build 2.1.2 • dBFS Refinement</title>
+<title>DLMS Mini DSP 2x2 ZURA AUDIO — Build 2.1.3 • GEQ Range Control</title>
 <meta name="theme-color" content="#090c10">
 <meta name="claude:search" content="Simulator DLMS 2x2 di browser. Fader dan LED meter input serta output sampai +12 dB, PEQ 15 band yang bisa digeser di spektrum, EQ 31 band, compressor, routing input, crossover, delay, limiter, FIR EQ, phase analyzer, measurement, Auto EQ, dan preset.">
 <style>
@@ -96,7 +96,7 @@ button:focus-visible,a:focus-visible{outline:2px solid #7dd3fc;outline-offset:2p
 <div id="presetToast" class="preset-toast" hidden><div><strong id="presetToastTitle"></strong><div id="presetToastText" role="status" aria-live="polite" aria-atomic="true"></div></div><button id="presetToastClose" aria-label="Tutup notifikasi preset">×</button></div>
 <div class="wrap">
 <header class="row">
- <strong style="color:#38bdf8;font-size:14px">DLMS MINI DSP 2x2 ZURA AUDIO <small style="color:#94a3b8">V2.1.2 • DBFS REFINEMENT</small></strong>
+ <strong style="color:#38bdf8;font-size:14px">DLMS MINI DSP 2x2 ZURA AUDIO <small style="color:#94a3b8">V2.1.3 • GEQ RANGE CONTROL</small></strong>
  <div class="row" id="pre"></div>
  <span id="presetState" class="preset-state" role="status">FLAT / DEFAULT</span>
  <span id="pm" class="mut"></span><div class="header-status"><span id="headerEngine" class="engine-state">STOPPED</span><span id="headerRate" class="mut">DSP belum aktif</span><button id="quickReset" hidden>RESET ENGINE</button></div>
@@ -214,6 +214,11 @@ button:focus-visible,a:focus-visible{outline:2px solid #7dd3fc;outline-offset:2p
   .gt{position:relative;width:30px;height:200px;touch-action:none;cursor:ns-resize}
   .gt:before{content:"";position:absolute;left:13px;width:4px;top:0;bottom:0;background:#06080c}
   .gt:after{content:"";position:absolute;left:4px;right:4px;top:50%;height:1px;background:#e8edf588}
+  .gt[data-outside="true"] u{background:#f59e0b!important;outline:1px solid #fbbf24}
+  .gc[data-outside="true"] input{border-color:#f59e0b;color:#fbbf24}
+  .geq-range{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:8px 0}
+  .geq-range label{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
+  .geq-range input{width:64px}
   .gt u{position:absolute;left:4px;width:22px;height:10px;margin-bottom:-5px;border-radius:2px;z-index:1}
   .gc input{width:38px;padding:2px 0;text-align:center;font-size:10px;-moz-appearance:textfield}
   .gc input::-webkit-inner-spin-button{display:none}
@@ -1210,7 +1215,7 @@ function dspDiagnostics(){
  if(recoveryReason)issues.push('Engine recovery: '+recoveryReason+'. Reset manual diperlukan.');
  if(stats.rejected)issues.push('DSP menolak '+stats.rejected+' paket parameter tidak valid.');
  if(!validDspPacket(params(),FS))issues.push('Paket parameter DSP tidak valid.');
- notes.push('Kontrak DSP browser: '+NP+' parameter dasar + matrix 2×2. Firmware V2.1.2: 118 dasar + 4 routing + 4 dynamics + 10 phase/FIR per kanal; 48000 Hz.');
+ notes.push('Kontrak DSP browser: '+NP+' parameter dasar + matrix 2×2. Firmware V2.1.3: 118 dasar + 4 routing + 4 dynamics + 10 phase/FIR per kanal; 48000 Hz.');
  notes.push('Output hard clip: '+stats.clips+' sampel. Blok DSP '+(stats.block||'n/a')+' sampel; FFT '+fftFrames+'.');
  if(stats.clips)issues.push('Output pernah melewati full scale; kurangi gain/headroom sebelum output.');
  if(20000>.49*FS)notes.push('Batas frekuensi efektif pada sample rate ini: '+Math.round(.49*FS)+' Hz.');
@@ -1391,6 +1396,18 @@ cv.addEventListener('wheel',e=>{const b=near(...at(e));if(b<0)return;e.preventDe
 
 /* ---------- editor angka ---------- */
 let binds=[],gfaders=[],slides=[],delays=[],dynBinds=[];
+const GEQ_RANGES=[6,12,18,24],GEQ_RANGE_KEY='dlms.ui.geqRange';
+const validGeqRange=v=>v!==''&&v!==null&&Number.isInteger(Number(v))&&Number(v)>=1&&Number(v)<=24;
+let geqRange=12;
+try{const v=localStorage.getItem(GEQ_RANGE_KEY);if(validGeqRange(v))geqRange=Number(v);}catch(e){}
+function setGeqRange(v){
+ if(!validGeqRange(v))return false;
+ geqRange=Number(v);
+ try{localStorage.setItem(GEQ_RANGE_KEY,String(geqRange));}catch(e){}
+ // Display preference only: do not call changed(), send(), or mutate cfg/presets.
+ if(tab===3)render();
+ return true;
+}
 // Only the UI uses dBFS. Keep original threshold offsets in config/presets/DSP packets.
 const thresholdOffset=p=>(p===68||p===C_ON+1)?12:0;
 const displayParam=(p,v)=>Number((Number(v)-thresholdOffset(p)).toFixed(4));
@@ -1855,23 +1872,38 @@ const chHead=(title,on)=>el('div',{className:'row'},el('h3',{textContent:title+'
  ...ORD.map(n=>el('button',{textContent:NM[n],className:ch===n?'on':'',onclick:()=>pick(n)})),
  on===undefined?'':el('button',{textContent:cfg[ch][on]?'ON':'OFF',className:cfg[ch][on]?'on':'',ariaLabel:title+' on/off',onclick:()=>{cfg[ch][on]=cfg[ch][on]?0:1;changed();render();}}));
 function geqView(){
- const c=ch,v=cfg[c],r=24,head=chHead('EQ 31 band',G_ON);
- head.append(el('span',{className:'mut',textContent:'Rentang ±24 dB'}),
-  el('button',{textContent:'Flat',onclick:()=>{for(let i=0;i<31;i++)v[G0+i]=0;changed();render();}}));
+ const c=ch,v=cfg[c],r=geqRange,head=chHead('EQ 31 band',G_ON);
+ head.append(el('button',{textContent:'Flat',onclick:()=>{for(let i=0;i<31;i++)v[G0+i]=0;changed();render();}}));
+ const options=[...new Set([...GEQ_RANGES,r])].sort((a,b)=>a-b);
+ const sel=el('select',{id:'geqRangeSelect',ariaLabel:'Rentang fader EQ 31 band'},...options.map(x=>el('option',{value:x,textContent:'±'+x+' dB'+(!GEQ_RANGES.includes(x)?' (Manual)':'')})));
+ const manual=el('input',{id:'geqRangeManual',type:'number',min:1,max:24,step:1,ariaLabel:'Rentang manual EQ 31 band dB',title:'Rentang simetris 1 hingga 24 dB'});
+ sel.value=r;manual.value=r;
+ sel.onchange=()=>{if(!setGeqRange(sel.value))sel.value=geqRange;};
+ manual.onchange=()=>{if(!setGeqRange(manual.value))manual.value=geqRange;};
+ const rangeBar=el('div',{className:'geq-range'},field('Rentang fader',sel),field('Manual ±dB',manual));
+ const status=el('div',{id:'geqRangeStatus',className:'mut',role:'status'});
  const set=(p,val)=>{setF(c,p,val);changed();};
  const cols=GF.map((f,i)=>{
   const p=G0+i,knob=el('u',{style:'background:'+CH[c]}),t=el('div',{className:'gt',tabIndex:0},knob);
   t.setAttribute('role','slider');t.setAttribute('aria-label',NM[c]+' EQ '+hz(f)+' Hz');
-  const drag=e=>{const b=t.getBoundingClientRect();set(p,(1-2*(e.clientY-b.top)/b.height)*r);};
-  t.onpointerdown=e=>{t.setPointerCapture(e.pointerId);drag(e);};
+  t.setAttribute('aria-valuemin',-r);t.setAttribute('aria-valuemax',r);t.setAttribute('aria-orientation','vertical');
+  const drag=e=>{const b=t.getBoundingClientRect();set(p,clamp((1-2*(e.clientY-b.top)/Math.max(1,b.height))*r,-r,r));};
+  t.onpointerdown=e=>{if(e.button!==undefined&&e.button!==0)return;t.setPointerCapture(e.pointerId);drag(e);};
   t.onpointermove=e=>{if(t.hasPointerCapture(e.pointerId))drag(e);};
   t.ondblclick=()=>set(p,0);
-  t.onkeydown=e=>{const k={ArrowUp:.1,ArrowDown:-.1}[e.key];if(k){e.preventDefault();set(p,v[p]+k);}};
-  gfaders.push([knob,p,c,t]);
+  t.onkeydown=e=>{
+   const k={ArrowUp:.1,ArrowDown:-.1}[e.key];
+   if(k){e.preventDefault();const raw=v[p];if((raw>r&&k>0)||(raw< -r&&k<0))return;
+    // Existing values outside the scale can be nudged inward without a sudden jump.
+    set(p,Math.abs(raw)>r?raw+k:clamp(raw+k,-r,r));}
+   else if(e.key==='Home'||e.key==='End'){e.preventDefault();set(p,e.key==='Home'?-r:r);}
+  };
   const num=control(p,c);num.min=-24;num.max=24;
-  return el('div',{className:'gc'},el('span',{textContent:'+'+r}),t,el('span',{textContent:'-'+r}),num,el('span',{textContent:hz(f)}));
+  const col=el('div',{className:'gc'},el('span',{textContent:'+'+r}),t,el('span',{textContent:'-'+r}),num,el('span',{textContent:hz(f)}));
+  gfaders.push([knob,p,c,t,col,r]);
+  return col;
  });
- return [head,el('div',{className:'mut',textContent:'Geser fader atau ketik angka. Klik dua kali fader = 0 dB.',style:'margin:6px 0'}),el('div',{className:'geq'},...cols)];
+ return [head,rangeBar,status,el('div',{className:'mut',textContent:'Skala hanya untuk fader. Ketik gain aktual −24…+24 dB; klik dua kali fader = 0 dB.',style:'margin:6px 0'}),el('div',{className:'geq'},...cols)];
 }
 function compView(){
  const c=ch,rows=[['Threshold (dBFS)',1],['Ratio (x:1)',2],['Attack (ms)',3],['Release (ms)',4],['Knee (dB)',5],['Makeup gain (dB)',6]].map(([t,k])=>{
@@ -1955,7 +1987,16 @@ function drawRoute(){
 }
 function sync(){
  drawRoute();if(tab===6)refreshPhase();
- for(const [k,p,c,t] of gfaders){const r=24;k.style.bottom=(cfg[c][p]+r)/(2*r)*100+'%';t.setAttribute('aria-valuenow',cfg[c][p]);}
+ let geqOutside=0;
+ for(const [k,p,c,t,col,r] of gfaders){
+  const raw=cfg[c][p],visual=clamp(raw,-r,r),outside=Math.abs(raw)>r;
+  k.style.bottom=(visual+r)/(2*r)*100+'%';t.setAttribute('aria-valuenow',visual);
+  t.setAttribute('aria-valuetext',raw.toFixed(1)+' dB'+(outside?' (di luar skala)':''));
+  t.setAttribute('data-outside',String(outside));col.setAttribute('data-outside',String(outside));
+  t.title=raw.toFixed(1)+' dB'+(outside?' — di luar skala, gain asli tetap.':'');
+  if(outside)geqOutside++;
+ }
+ if(tab===3){const status=$('geqRangeStatus');if(status){status.textContent=geqOutside?geqOutside+' band di luar rentang ±'+geqRange+' dB. Nilai gain asli tetap; perluas skala untuk melihat posisi.':'Rentang ±'+geqRange+' dB · Gain aktual tidak berubah saat mengganti skala.';status.style.color=geqOutside?'#fbbf24':'';}}
  compCurve();
  for(const [e,k,c] of dynBinds)if(document.activeElement!==e)e.value=dynamics[c][k];
  for(const [e,p,c] of binds)if(document.activeElement!==e)e.value=displayParam(p,cfg[c][p]);
