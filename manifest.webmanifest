@@ -1,12 +1,12 @@
 {
-  "name": "DLMS Mini DSP 2x2 ZURA AUDIO V6.6.7 Smart Console",
+  "name": "DLMS Mini DSP 2x2 ZURA AUDIO V6.0 Stability & Precision",
   "short_name": "ZURA AUDIO",
   "id": "./",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
-  "background_color": "#0b1119",
-  "theme_color": "#0b1119",
+  "background_color": "#080e15",
+  "theme_color": "#080e15",
   "lang": "id",
   "icons": [
     {
